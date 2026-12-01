@@ -12,6 +12,9 @@
 #include "PHY/defs_common.h"
 #include "utils.h"
 #include <cstdint>
+#include <cmath>
+#include <limits>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <netinet/in.h>
@@ -72,6 +75,7 @@ typedef enum { SIMU_ROLE_SERVER = 1, SIMU_ROLE_CLIENT } simuRole;
 #define RFSIMU_OFFSET "offset"
 #define RFSIMU_PROP_DELAY "prop_delay"
 #define RFSIMU_WAIT_TIMEOUT "wait_timeout"
+#define RFSIMU_TIMESCALE "timescale"
 #define RFSIMU_ENABLE_BEAMS "enable_beams"
 #define RFSIMU_BEAM_GAINS "beam_gains"
 
@@ -97,6 +101,7 @@ typedef enum { SIMU_ROLE_SERVER = 1, SIMU_ROLE_CLIENT } simuRole;
   DOUBLEPARAM(RFSIMU_FORGETFACT,        "<channel forget factor ((0 to 1)>\n",      simOpt, NULL,                             0),                     \
   UINT64PARAM(RFSIMU_OFFSET,            "<channel offset in samps>\n",              simOpt, NULL,                             0L),                    \
   DOUBLEPARAM(RFSIMU_PROP_DELAY,        "<propagation delay in ms>\n",              simOpt, NULL,                             0.0),                   \
+  DOUBLEPARAM(RFSIMU_TIMESCALE,         "<simulation/wall-clock speed ratio, 0 disables pacing>\n", simOpt, NULL,                    0.0),                   \
   INTPARAM(RFSIMU_WAIT_TIMEOUT,         "<wait timeout if no UE connected>\n",      simOpt, NULL,                             1),                     \
   BOOLPARAM(RFSIMU_ENABLE_BEAMS,        "<enable simplified beam simulation>\n",    simBool,NULL,                             0),                     \
   STRINGPARAM(RFSIMU_BEAM_GAINS,        "<per-beam gain in dB, one value per gNB beam id>\n", simOpt, NULL,                   NULL),                  \
@@ -204,6 +209,10 @@ typedef struct {
   poll_telnetcmdq_func_t poll_telnetcmdq;
   int wait_timeout;
   double prop_delay_ms;
+  double timescale;
+  bool pacing_started;
+  openair0_timestamp_t pacing_start_sample;
+  struct timespec pacing_start_time;
   rfsim_beam_ctrl_t *beam_ctrl;
 } rfsimulator_state_t;
 
@@ -488,7 +497,7 @@ static std::vector<float> parse_beam_gains(const char *str)
   return gains;
 }
 
-static void rfsimulator_readconfig(rfsimulator_state_t *rfsimulator)
+static bool rfsimulator_readconfig(rfsimulator_state_t *rfsimulator)
 {
   configmodule_interface_t *cfg = config_get_if();
   paramdef_t *rfsimuParam;
@@ -517,6 +526,12 @@ static void rfsimulator_readconfig(rfsimulator_state_t *rfsimulator)
   rfsimulator->chan_offset = *(gpd(rfsimuParam, sizeofArray(rfsimuParams), RFSIMU_OFFSET)->u64ptr);
   rfsimulator->prop_delay_ms = *(gpd(rfsimuParam, sizeofArray(rfsimuParams), RFSIMU_PROP_DELAY)->dblptr);
   rfsimulator->wait_timeout = *(gpd(rfsimuParam, sizeofArray(rfsimuParams), RFSIMU_WAIT_TIMEOUT)->iptr);
+
+  rfsimulator->timescale = *(gpd(rfsimuParam, sizeofArray(rfsimuParams), RFSIMU_TIMESCALE)->dblptr);
+  if (!std::isfinite(rfsimulator->timescale) || rfsimulator->timescale < 0) {
+    LOG_E(HW, "rfsimulator timescale must be finite and nonnegative\n");
+    return false;
+  }
 
   rfsim_beam_ctrl_t *beam_ctrl = rfsimulator->beam_ctrl;
   beam_ctrl->enable_beams = *(gpd(rfsimuParam, sizeofArray(rfsimuParams), RFSIMU_ENABLE_BEAMS)->iptr);
@@ -565,6 +580,7 @@ static void rfsimulator_readconfig(rfsimulator_state_t *rfsimulator)
     rfsimulator->role = SIMU_ROLE_SERVER;
   else
     rfsimulator->role = SIMU_ROLE_CLIENT;
+  return true;
 }
 
 // Modifies the fixed beam gain table at runtime, e.g. to script a UE moving through the gNB's beam
@@ -1330,9 +1346,51 @@ static void rfsimulator_read_internal(rfsimulator_state_t *t,
   }
 }
 
+static int pace_samples(rfsimulator_state_t *t, int nsamps)
+{
+  if (t->timescale == 0)
+    return 0;
+
+  if (!t->pacing_started) {
+    if (clock_gettime(CLOCK_MONOTONIC, &t->pacing_start_time) != 0) {
+      LOG_E(HW, "rfsimulator pacing clock_gettime failed: %s\n", strerror(errno));
+      return -1;
+    }
+    t->pacing_start_sample = t->nextRxTstamp;
+    t->pacing_started = true;
+  }
+
+  // Anchor deadlines to sample time so processing and scheduler delays do not accumulate.
+  const long double elapsed = ((long double)(t->nextRxTstamp - t->pacing_start_sample) + nsamps) / t->sample_rate / t->timescale;
+  if (!std::isfinite(elapsed) || elapsed >= (long double)std::numeric_limits<time_t>::max() - t->pacing_start_time.tv_sec - 1) {
+    LOG_E(HW, "rfsimulator pacing deadline exceeds clock range\n");
+    return -1;
+  }
+  const time_t seconds = elapsed;
+  struct timespec deadline = t->pacing_start_time;
+  deadline.tv_sec += seconds;
+  deadline.tv_nsec += (elapsed - seconds) * 1e9L;
+  if (deadline.tv_nsec >= 1000000000L) {
+    deadline.tv_sec++;
+    deadline.tv_nsec -= 1000000000L;
+  }
+
+  int ret;
+  do {
+    ret = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL);
+  } while (ret == EINTR);
+  if (ret != 0) {
+    LOG_E(HW, "rfsimulator pacing clock_nanosleep failed: %s\n", strerror(ret));
+    return -1;
+  }
+  return 0;
+}
+
 static int rfsimulator_read(openair0_device_t *device, openair0_timestamp_t *ptimestamp, void **samplesVoid, int nsamps, int nbAnt)
 {
   rfsimulator_state_t *t = static_cast<rfsimulator_state_t *>(device->priv);
+  if (pace_samples(t, nsamps) != 0)
+    return -1;
   LOG_D(HW,
         "Enter rfsimulator_read, expect %d samples, will release at TS: %ld, nbAnt %d\n",
         nsamps,
@@ -1531,7 +1589,12 @@ extern "C" __attribute__((__visibility__("default"))) int device_init(openair0_d
   rfsimulator->rx_freq = openair0_cfg->rx_freq[0];
   rfsimulator->tx_bw = openair0_cfg->tx_bw;
   rfsimulator->beam_ctrl = new rfsim_beam_ctrl_t;
-  rfsimulator_readconfig(rfsimulator);
+  if (!rfsimulator_readconfig(rfsimulator)) {
+    free(rfsimulator->ip);
+    delete rfsimulator->beam_ctrl;
+    delete rfsimulator;
+    return -1;
+  }
   AssertFatal(!rfsimulator->beam_ctrl->enable_beams || rfsimulator->tx_num_channels == rfsimulator->rx_num_channels,
               "rfsimulator beam simulation does not support uneven tx/rx antenna counts (tx_num_channels=%d, "
               "rx_num_channels=%d): trx_set_beams() assigns the same beam list to both tx and rx\n",
@@ -1543,6 +1606,8 @@ extern "C" __attribute__((__visibility__("default"))) int device_init(openair0_d
     rfsimulator->prop_delay_ms = rfsimulator->chan_offset * 1000 / rfsimulator->sample_rate;
     LOG_I(HW, "propagation delay %f ms, %lu samples\n", rfsimulator->prop_delay_ms, rfsimulator->chan_offset);
   }
+  if (rfsimulator->timescale > 0)
+    LOG_I(HW, "RF simulator pacing enabled: timescale %g\n", rfsimulator->timescale);
   mutexinit(rfsimulator->Sockmutex);
   LOG_I(HW,
         "Running as %s\n",

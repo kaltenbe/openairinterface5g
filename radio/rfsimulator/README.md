@@ -10,9 +10,9 @@ behaves like a "real" RF board, but it forwards samples between both ends
 instead of sending it over the air. It can simulate simple channels, such as
 AWGN, hence it *simulates* RF.
 
-As much as possible, it works like an RF board, but not in real-time: It can
-run faster than real-time if there is enough CPU, or slower (it is CPU-bound
-instead of real-time RF sampling-bound).
+By default, execution is CPU-bound: it can run faster than realtime if there
+is enough CPU, or slower. Optional `timescale` pacing caps the simulation speed
+relative to wall-clock time.
 
 # Architecture
 
@@ -81,7 +81,20 @@ The RF simulator is using the configuration module, and its parameters are defin
 |`--rfsimulator.[0].IQfile <file>`     | path to a file to store the IQ samples to (only with `saviq`)                  | `/tmp/rfsimulator.iqs` |
 |`--rfsimulator.[0].ploss`             | coupling loss in dB (positive = attenuation, negative = net gain) of the model created by `rfsimu setmodel` | 0 |
 |`--rfsimulator.[0].prop_delay`        | simulated receive-path (gNB: UL, UE: DL) propagation delay in ms               | 0                      |
+|`--rfsimulator.[0].timescale`         | simulation/wall-clock speed ratio: 0 disables pacing, 1 is realtime, 0.5 is half speed | 0                 |
 |`--rfsimulator.[0].wait_timeout`      | wait timeout when no UE is connected                                           | 1                      |
+
+To cap a simulation at approximately realtime, add `--rfsimulator.[0].timescale 1`
+to the gNB command line. The UE is constrained through sample exchange; it does
+not need the option. Positive values set the speed ratio, including values above
+1 for faster simulation. The default, 0, leaves execution unrestricted. Negative
+and non-finite values are rejected.
+
+Pacing uses absolute monotonic-clock deadlines derived from sample timestamps,
+including when no UE is connected. If processing falls behind, reads proceed
+without additional delay until simulation time catches up. This is a speed cap,
+not a realtime guarantee: CPU load and scheduling can still make execution slower.
+NTN propagation delay and orbital dynamics continue to use simulation sample time.
 
 Please refer to this document [`SIMULATION/TOOLS/DOC/channel_simulation.md`](../../openair1/SIMULATION/TOOLS/DOC/channel_simulation.md) for information about using the RFSimulator options to run the simulator with a channel model.
 
@@ -214,10 +227,10 @@ There are issues in power control: txgain/rxgain setting is not supported.
 
 # How to improve performance
 
-Most importantly, note that the RFsimulator is not designed to be as performant
-as possible, nor is it designed to run close to real-time. It might run faster
-or slower than realtime, depending on CPU, and by design, as this allows to
-stop the entire system for inspection, e.g., using a debugger.
+RFsimulator execution speed depends on CPU capacity. Optional `timescale` pacing
+caps its speed but does not guarantee realtime execution. Without pacing, the
+simulator can run faster or slower than realtime and can be stopped for
+inspection, e.g., using a debugger.
 
 In order to improve performance, you can modify the radio parameters of the gNB
 to reduce the amount of transported samples:

@@ -205,6 +205,7 @@ struct RFSimAntennaTestCase {
   int server_rx;
   int client_tx;
   int client_rx;
+  double timescale = 0;
 };
 
 class RFSimulatorAntennaTest : public ::testing::TestWithParam<RFSimAntennaTestCase> {};
@@ -223,8 +224,14 @@ TEST_P(RFSimulatorAntennaTest, DataFlowsBothWaysAfterConnect)
 
   openair0_device_t server_device = {0};
   openair0_config_t server_config = {0};
-  configmodule_interface_t *server_cfg =
-      StartDevice(server_device, server_config, "test_rfsimulator_antenna", "server", port, param.server_tx, param.server_rx);
+  configmodule_interface_t *server_cfg = StartDevice(server_device,
+                                                     server_config,
+                                                     "test_rfsimulator_antenna",
+                                                     "server",
+                                                     port,
+                                                     param.server_tx,
+                                                     param.server_rx,
+                                                     {"--rfsimulator.timescale", std::to_string(param.timescale)});
   ASSERT_EQ(server_device.trx_start_func(&server_device), 0);
 
   openair0_device_t client_device = {0};
@@ -380,7 +387,8 @@ TEST_P(RFSimulatorAntennaTest, DataFlowsBothWaysAfterConnect)
 
 INSTANTIATE_TEST_SUITE_P(AntennaVariations,
                          RFSimulatorAntennaTest,
-                         ::testing::Values(RFSimAntennaTestCase{1, 1, 1, 1},
+                         ::testing::Values(RFSimAntennaTestCase{1, 1, 1, 1, 0.01},
+                                           RFSimAntennaTestCase{1, 1, 1, 1},
                                            RFSimAntennaTestCase{2, 2, 1, 1},
                                            RFSimAntennaTestCase{2, 2, 2, 2},
                                            RFSimAntennaTestCase{4, 4, 2, 2},
@@ -574,6 +582,80 @@ TEST(RFSimulatorBeamTest, GainMatrixAndScheduledSwitchApplyAtExactSample)
   StopDevice(server_device, server_cfg);
   if (joined)
     StopDevice(client_device, client_cfg);
+}
+
+class RFSimulatorPacingTest : public ::testing::TestWithParam<double> {};
+
+TEST_P(RFSimulatorPacingTest, SampleTimeSetsReadDeadlines)
+{
+  const double timescale = GetParam();
+  openair0_device_t device = {};
+  openair0_config_t config = {};
+  auto *cfg = StartDevice(device,
+                          config,
+                          "test_rfsimulator_pacing",
+                          "server",
+                          PickPort(),
+                          1,
+                          1,
+                          {"--rfsimulator.timescale", std::to_string(timescale), "--rfsimulator.wait_timeout", "0"});
+  ASSERT_EQ(device.trx_start_func(&device), 0);
+  // Every read represents 10 ms of wall time, at each tested speed ratio.
+  const int nsamps = std::lround(config.sample_rate * timescale * 0.01);
+  std::vector<c16_t> samples(nsamps);
+  void *buffer = samples.data();
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 10; i++) {
+    openair0_timestamp_t timestamp = 0;
+    EXPECT_EQ(device.trx_read_func(&device, &timestamp, &buffer, nsamps, 1), nsamps);
+    EXPECT_EQ(timestamp, static_cast<uint64_t>(i) * nsamps);
+    // Check cumulative pacing on every read, including the first one and the no-peer path.
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(10 * (i + 1)));
+  }
+  EXPECT_EQ(samples.front().r, 0);
+  EXPECT_EQ(samples.back().i, 0);
+  StopDevice(device, cfg);
+}
+
+INSTANTIATE_TEST_SUITE_P(SpeedRatios, RFSimulatorPacingTest, ::testing::Values(0.1, 1.0, 2.0));
+
+TEST(RFSimulatorPacingTest, LateReadsCatchUpWithoutAccumulatingSleep)
+{
+  openair0_device_t device = {};
+  openair0_config_t config = {};
+  auto *cfg = StartDevice(device,
+                          config,
+                          "test_rfsimulator_pacing",
+                          "server",
+                          PickPort(),
+                          1,
+                          1,
+                          {"--rfsimulator.timescale", "1", "--rfsimulator.wait_timeout", "0"});
+  ASSERT_EQ(device.trx_start_func(&device), 0);
+  const int nsamps = config.sample_rate * 0.01;
+  std::vector<c16_t> samples(nsamps);
+  void *buffer = samples.data();
+  openair0_timestamp_t timestamp;
+  EXPECT_EQ(device.trx_read_func(&device, &timestamp, &buffer, nsamps, 1), nsamps);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 10; i++)
+    EXPECT_EQ(device.trx_read_func(&device, &timestamp, &buffer, nsamps, 1), nsamps);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(80));
+  StopDevice(device, cfg);
+}
+
+TEST(RFSimulatorPacingTest, InvalidSpeedIsRejected)
+{
+  for (const char *speed : {"-1", "nan", "inf"}) {
+    openair0_device_t device = {};
+    openair0_config_t config = {};
+    auto *cfg =
+        StartDevice(device, config, "test_rfsimulator_pacing", "server", PickPort(), 1, 1, {"--rfsimulator.timescale", speed});
+    EXPECT_EQ(device.priv, nullptr);
+    EXPECT_EQ(device.trx_read_func, nullptr);
+    StopDevice(device, cfg);
+  }
 }
 
 int main(int argc, char **argv)
