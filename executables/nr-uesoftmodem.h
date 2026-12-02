@@ -93,6 +93,10 @@ extern uint16_t ue_id_g;
   {"sync-ref",                     CONFIG_HLP_SL_SYNCSOURCEUE, 0,               .uptr=&(nrUE_params.sync_ref),               .defuintval=0,     TYPE_UINT32,   0}, \
   {"prs-tx-epoch", "PRS transmit epoch FRAME:TIME_NS on the normalized UE clock", 0, \
     .strptr=&nrUE_params.prs_tx_epoch, .defstrval=NULL, TYPE_STRING, 0}, \
+  {"prs-measurements-config", "PHY PRS epoch configuration file", 0, \
+    .strptr=&nrUE_params.prs_measurements_config, .defstrval=NULL, TYPE_STRING, 0}, \
+  {"prs-measurements-output", "PHY PRS CSV prefix (appends .ueN.csv)", 0, \
+    .strptr=&nrUE_params.prs_measurements_output, .defstrval=NULL, TYPE_STRING, 0}, \
   {"ue-start-spacing",             CONFIG_HLP_UE_START_SPACING, 0,              .iptr=&nrUE_params.ue_start_spacing_ms,      .defintval=0,      TYPE_INT,      0}, \
 }
 // clang-format on
@@ -110,6 +114,8 @@ typedef struct {
   int chest_time;
   int no_timing_correction;
   char *prs_tx_epoch;
+  char *prs_measurements_config;
+  char *prs_measurements_output;
   int nb_antennas_rx;
   int nb_antennas_tx;
   int N_RB_DL;

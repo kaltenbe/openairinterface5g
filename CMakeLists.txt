@@ -1007,6 +1007,7 @@ set(PHY_SRC_UE
   ${OPENAIR1_DIR}/PHY/NR_REFSIG/nr_gold_ue.c
   ${OPENAIR1_DIR}/PHY/NR_REFSIG/nr_gen_mod_table.c
   ${OPENAIR1_DIR}/PHY/NR_UE_ESTIMATION/nr_prs_pseudorange.c
+  ${OPENAIR1_DIR}/PHY/NR_UE_ESTIMATION/nr_prs_measurements.c
   ${OPENAIR1_DIR}/PHY/NR_UE_ESTIMATION/nr_dl_channel_estimation.c
   ${OPENAIR1_DIR}/PHY/NR_UE_ESTIMATION/nr_sl_channel_estimation.c
   ${OPENAIR1_DIR}/PHY/NR_UE_ESTIMATION/nr_adjust_synch_ue.c
@@ -1899,6 +1900,7 @@ add_executable(nr-uesoftmodem
   ${s1ap_h}
   ${OPENAIR_DIR}/executables/nr-uesoftmodem.c
   ${OPENAIR_DIR}/executables/position_interface.c
+  ${OPENAIR_DIR}/executables/nr-prs-measurements.c
   ${OPENAIR_DIR}/executables/nr-ue.c
   ${OPENAIR_DIR}/executables/nr-ue-ru.c
   ${OPENAIR_DIR}/executables/nr-ue-fd.c
@@ -2069,6 +2071,12 @@ add_executable(nr_prssim
 target_link_libraries(nr_prssim PRIVATE
   SCHED_NR_LIB SCHED_NR_UE_LIB PHY_NR PHY_NR_UE SCHED_NR_UE_LIB SCHED_NR_LIB PHY_NR SIMU ds ITTI m physim_common softmodem_common
   )
+
+add_executable(nr_prs_measurements_test
+  ${OPENAIR1_DIR}/SIMULATION/NR_PHY/prs_measurements_test.c
+  ${OPENAIR_DIR}/executables/nr-prs-measurements.c)
+target_link_libraries(nr_prs_measurements_test PRIVATE
+  PHY_NR_UE PHY_NR_COMMON UTIL softmodem_common m pthread)
 
 add_executable(nr_ulsim_mu_mimo
   ${OPENAIR1_DIR}/SIMULATION/NR_PHY/ulsim_mu_mimo.c

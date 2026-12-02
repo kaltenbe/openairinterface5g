@@ -516,6 +516,7 @@ int nrue_ru_read(PHY_VARS_NR_UE *UE, openair0_timestamp_t *ptimestamp, void **bu
       pthread_cond_broadcast(&rd->cread);
     ret = pthread_mutex_unlock(&rd->mread);
     AssertFatal(!ret, "errno: %s\n", strerror(ret));
+    nr_ue_rx_clock_read(&UE->prs_rx_clock, *ptimestamp, nsamps);
     return nsamps;
   } else {
     // rfsim: as above, the gNB sends the samples we read only after receiving our TX up to about the same time, and the
@@ -537,6 +538,8 @@ int nrue_ru_read(PHY_VARS_NR_UE *UE, openair0_timestamp_t *ptimestamp, void **bu
       dev->firstTS_initialized = true;
     }
     *ptimestamp = tmp_timestamp - dev->firstTS;
+    if (ret > 0)
+      nr_ue_rx_clock_read(&UE->prs_rx_clock, *ptimestamp, ret);
   }
 
   return ret;

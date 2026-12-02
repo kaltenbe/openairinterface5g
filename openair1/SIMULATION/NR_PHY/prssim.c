@@ -457,6 +457,8 @@ int main(int argc, char *argv[])
                                                                  .first_symbol = prs_pdu[g][r].firstSymbol,
                                                                  .num_rbs = prs_pdu[g][r].numRbs,
                                                                  .start_rb = prs_pdu[g][r].startRb};
+      UE->prs_vars[g]->prs_resource[r].prs_cfg =
+          (prs_config_t){.SymbolStart = prs_start_symbol, .NumPRSSymbols = prs_num_symbols, .PRSResourceSetPeriod = {1, 0}};
       prs_meas[g][r] = UE->prs_vars[g]->prs_resource[r].prs_meas;
     }
   }
@@ -475,6 +477,24 @@ int main(int argc, char *argv[])
                                      .rx_sample = measurement_sample_epoch,
                                      .rx_time_ns = measurement_time_epoch,
                                      .tx_time_ns = measurement_time_epoch};
+    const nr_prs_ue_epoch_t epoch = {.configured = true,
+                                     .generation = 1,
+                                     .version = 1,
+                                     .sample = measurement_sample_epoch,
+                                     .time_ns = measurement_time_epoch};
+    AssertFatal(nr_prs_set_ue_epoch(UE->prs_measurements, &epoch), "UE epoch setup failed\n");
+    for (int g = 0; g < n_gnb; g++) {
+      const nr_prs_tx_epoch_t tx = {.configured = true,
+                                    .trp_id = g,
+                                    .network_epoch_id = 1,
+                                    .version = 1,
+                                    .clock_generation = 1,
+                                    .association_generation = 1,
+                                    .time_ns = measurement_time_epoch,
+                                    .last_rx_frame = UINT64_MAX,
+                                    .max_residual_samples = fp->nb_prefix_samples};
+      AssertFatal(nr_prs_set_tx_epoch(UE->prs_measurements, &tx), "TX epoch setup failed\n");
+    }
   }
   AssertFatal(!rx_window_shift || verify_pseudorange, "-w requires -q\n");
   AssertFatal(rx_window_shift <= fp->nb_prefix_samples / 2, "RX window shift exceeds supported test range\n");
@@ -578,13 +598,23 @@ int main(int argc, char *argv[])
         //----------- UE RX PRS procedures ---------------------
         UE_nr_rxtx_proc_t proc = {.frame_rx = frame, .frame_tx = frame, .nr_slot_rx = slot_r, .nr_slot_tx = slot_r};
         if (verify_pseudorange) {
+          proc.rx_time = (nr_ue_rx_time_context_t){.generation = 1,
+                                                   .version = trial + 1,
+                                                   .association_generation = 1,
+                                                   .frame = frame,
+                                                   .sample_rate = (uint64_t)fp->samples_per_subframe * 1000,
+                                                   .slot = slot_r};
+          nr_prs_rx_time_add(&proc.rx_time,
+                             (nr_ue_rx_region_t){.buffer_start = slot_offset,
+                                                 .count = slot_len_r,
+                                                 .sample = measurement_sample_epoch + (int64_t)frame * fp->samples_per_frame
+                                                           + slot_offset + rx_window_shift,
+                                                 .generation = 1});
+          const nr_ue_rx_region_t *region = &proc.rx_time.region[0];
           proc.prs_rx_samples =
-              (nr_prs_rx_samples_t){.frame = frame,
-                                    .slot = slot_r,
-                                    .region = {{.offset = slot_offset,
-                                                .count = slot_len_r,
-                                                .sample = measurement_sample_epoch + (int64_t)frame * fp->samples_per_frame
-                                                          + slot_offset + rx_window_shift}}};
+              (nr_prs_rx_samples_t){.frame = proc.rx_time.frame,
+                                    .slot = proc.rx_time.slot,
+                                    .region = {{.offset = region->buffer_start, .count = region->count, .sample = region->sample}}};
         }
         start_meas(&prs_rx_stats);
         for (int l = prs_start_symbol; l < prs_start_symbol + prs_num_symbols; l++)
@@ -594,14 +624,25 @@ int main(int argc, char *argv[])
             prs_meas[g][r][i]->next_dl_toa = prs_meas[g][r][i]->dl_toa;
           nr_prs_channel_estimation(g, r, slot_r, &prs_config_pdu[g][r], UE, &proc, rxdataF);
           if (verify_pseudorange) {
+            nr_prs_pseudorange_t records[4];
+            uint64_t after = UE->prs_measurements->next_id - 1 - n_rx;
+            const size_t count = nr_prs_get_measurements(UE->prs_measurements, after, records, 4, NULL);
+            AssertFatal(count == n_rx, "Missing fresh PRS observations\n");
             for (int a = 0; a < n_rx; a++) {
+              const nr_prs_pseudorange_t *record = &records[a];
               const float legacy = prs_meas[g][r][a]->dl_toa[0];
+              AssertFatal(record->observation.residual_toa == legacy, "Legacy ToA changed\n");
               if (legacy == delay[g] - rx_window_shift) {
-                const double expected = delay[g] * 299792458.0 / ((double)fp->samples_per_subframe * 1000);
+                const double expected = delay[g] * 299792458.0 / proc.rx_time.sample_rate;
                 AssertFatal(isfinite(prs_meas[g][r][a]->pseudorange_m) && fabs(prs_meas[g][r][a]->pseudorange_m - expected) < 1e-5,
-                            "PRS pseudorange mismatch: expected %.9f, measured %.9f\n",
+                            "Scalar PRS pseudorange mismatch: expected %.9f, measured %.9f\n",
                             expected,
                             prs_meas[g][r][a]->pseudorange_m);
+                AssertFatal(record->status == NR_PRS_VALID && fabs(record->pseudorange_m - expected) < 1e-5,
+                            "PRS pseudorange mismatch: status %s, expected %.9f, measured %.9f\n",
+                            nr_prs_status_name(record->status),
+                            expected,
+                            record->pseudorange_m);
               }
             }
           }

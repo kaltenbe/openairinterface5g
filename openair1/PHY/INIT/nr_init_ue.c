@@ -131,6 +131,10 @@ void init_nr_prs_ue_vars(PHY_VARS_NR_UE *ue)
   NR_UE_PRS   **const prs_vars = ue->prs_vars;
   NR_DL_FRAME_PARMS *const fp  = &ue->frame_parms;
 
+  ue->prs_measurements = malloc16_clear(sizeof(*ue->prs_measurements));
+  AssertFatal(ue->prs_measurements, "PRS measurement allocation failed\n");
+  nr_prs_measurements_init(ue->prs_measurements);
+
   // PRS vars init
   for(int idx = 0; idx < NR_MAX_PRS_COMB_SIZE; idx++)
   {
@@ -355,6 +359,9 @@ void term_nr_ue_signal(PHY_VARS_NR_UE *ue)
 
     free_and_zero(ue->prs_vars[idx]);
   }
+
+  nr_prs_measurements_destroy(ue->prs_measurements);
+  free_and_zero(ue->prs_measurements);
 
   if (ue->sl_mode)
     term_nr_ue_sl_transport(ue);

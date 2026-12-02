@@ -359,6 +359,9 @@ add_physim_test(physim.5g.nr_srssim.test39 "SRS: 8 ports, Combsize 2, Comb offse
 ######                           nr_prssim unit test                          ######
 ####################################################################################
 
+add_test(NAME nr_prs_measurements COMMAND nr_prs_measurements_test)
+add_test(NAME nr_prs_pseudorange_export
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_prs_pseudorange_export.py)
 add_physim_test(physim.5g.nr_prssim.pseudorange "PRS timestamp and pseudorange, 2 synchronized gNBs"
   nr_prssim -n20 -R106 -s20 -S20 -z2 -G2 -q)
 add_physim_test(physim.5g.nr_prssim.pseudorange_shift "PRS negative residual after RX window shift"

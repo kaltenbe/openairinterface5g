@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
  */
 
+#include "nr-prs-measurements.h"
 #include "PHY/defs_nr_common.h"
 #include "PHY/impl_defs_nr.h"
 #define _GNU_SOURCE // For pthread_setname_np
@@ -981,10 +982,14 @@ void *UE_thread(void *arg)
     else
       LOG_E(PHY, "Invalid --prs-tx-epoch: expected FRAME:TIME_NS\n");
   }
-  nr_prs_sample_region_t first_symbol_region = {0};
-  bool prs_acquired = false;
+  nr_prs_export_t *prs_export = nr_prs_export_start(UE->prs_measurements,
+                                                    get_nrUE_params()->prs_measurements_config,
+                                                    get_nrUE_params()->prs_measurements_output,
+                                                    UE->Mod_id);
   int shiftForNextFrame = 0;
   int intialSyncOffset = 0;
+  nr_ue_rx_region_t first_symbol_region = {0};
+  uint64_t prs_association_generation = 0;
   openair0_timestamp_t sync_timestamp;
   bool stats_printed = false;
   bool sl_stats_printed = false;
@@ -1149,10 +1154,11 @@ void *UE_thread(void *arg)
                              fp->ofdm_symbol_size + fp->nb_prefix_samples0,
                              fp->nb_antennas_rx);
       AssertFatal(fp->ofdm_symbol_size + fp->nb_prefix_samples0 == ret, "read rf board failed %d", ret);
-      first_symbol_region = (nr_prs_sample_region_t){.offset = 0, .count = ret, .sample = sync_timestamp};
-      if (prs_acquired)
+      first_symbol_region =
+          (nr_ue_rx_region_t){.buffer_start = 0, .count = ret, .sample = sync_timestamp, .generation = UE->prs_rx_clock.generation};
+      prs_association_generation++;
+      if (prs_association_generation > 1)
         UE->prs_epoch.configured = false;
-      prs_acquired = true;
 
       // we have the decoded frame index in the return of the synch process
       // and we shifted above to the first slot of next frame
@@ -1277,19 +1283,34 @@ void *UE_thread(void *arg)
     UEscopeCopyWithMetadata(UE, ueTimeDomainSamples, rxp[0] - firstSymSamp, sizeof(c16_t), 1, readBlockSize, 0, &meta);
     AssertFatal(readBlockSize == tmp, "read to rf board failed %d", tmp);
     const uint32_t slot_start = get_samples_slot_timestamp(fp, slot_nr);
-    curMsg.proc.prs_rx_samples =
-        (nr_prs_rx_samples_t){.frame = (uint64_t)curMsg.proc.hfn_rx * MAX_FRAME_NUMBER + curMsg.proc.frame_rx,
-                              .slot = slot_nr,
-                              .region = {first_symbol_region,
-                                         {.offset = slot_start + firstSymSamp,
-                                          .count = min(readBlockSize, get_samples_per_slot(slot_nr, fp) - firstSymSamp),
-                                          .sample = rx_timestamp}}};
+    curMsg.proc.rx_time = (nr_ue_rx_time_context_t){.stream_id = UE->rf_map.card,
+                                                    .generation = UE->prs_rx_clock.generation,
+                                                    .version = UE->prs_rx_clock.version,
+                                                    .association_generation = prs_association_generation,
+                                                    .frame = (uint64_t)curMsg.proc.hfn_rx * MAX_FRAME_NUMBER + curMsg.proc.frame_rx,
+                                                    .sample_rate = (uint64_t)fp->samples_per_subframe * 1000,
+                                                    .slot = slot_nr};
+    nr_prs_rx_time_add(&curMsg.proc.rx_time, first_symbol_region);
+    nr_prs_rx_time_add(&curMsg.proc.rx_time,
+                       (nr_ue_rx_region_t){.buffer_start = slot_start + firstSymSamp,
+                                           .count = min(readBlockSize, get_samples_per_slot(slot_nr, fp) - firstSymSamp),
+                                           .sample = rx_timestamp,
+                                           .generation = UE->prs_rx_clock.generation});
     if (ntn_koffset || UE->sl_mode)
-      curMsg.proc.prs_rx_samples.region[0].count = curMsg.proc.prs_rx_samples.region[1].count = 0;
+      curMsg.proc.rx_time.num_regions = 0;
+    curMsg.proc.prs_rx_samples = (nr_prs_rx_samples_t){.frame = curMsg.proc.rx_time.frame, .slot = slot_nr};
+    for (unsigned int i = 0; i < curMsg.proc.rx_time.num_regions; i++) {
+      const nr_ue_rx_region_t *region = &curMsg.proc.rx_time.region[i];
+      curMsg.proc.prs_rx_samples.region[i] =
+          (nr_prs_sample_region_t){.offset = region->buffer_start, .count = region->count, .sample = region->sample};
+    }
+    if (UE->prs_rx_clock.generation != 1)
+      UE->prs_epoch.configured = false;
     if (slot_nr != nb_slot_frame - 1)
-      first_symbol_region = (nr_prs_sample_region_t){.offset = slot_start + get_samples_per_slot(slot_nr, fp),
-                                                     .count = get_firstSymSamp(slot_nr + 1, fp),
-                                                     .sample = rx_timestamp + get_samples_per_slot(slot_nr, fp) - firstSymSamp};
+      first_symbol_region = (nr_ue_rx_region_t){.buffer_start = slot_start + get_samples_per_slot(slot_nr, fp),
+                                                .count = get_firstSymSamp(slot_nr + 1, fp),
+                                                .sample = rx_timestamp + get_samples_per_slot(slot_nr, fp) - firstSymSamp,
+                                                .generation = UE->prs_rx_clock.generation};
 
     struct timespec current_time;
     if (clock_gettime(CLOCK_REALTIME, &current_time)) {
@@ -1304,7 +1325,10 @@ void *UE_thread(void *arg)
         openair0_timestamp_t ignore_timestamp;
         int tmp = nrue_ru_read(UE, &ignore_timestamp, (void **)UE->common_vars.rxdata, first_symbols, fp->nb_antennas_rx);
         AssertFatal(first_symbols == tmp, "read to rf board failed %d", tmp);
-        first_symbol_region = (nr_prs_sample_region_t){.offset = 0, .count = tmp, .sample = ignore_timestamp};
+        first_symbol_region = (nr_ue_rx_region_t){.buffer_start = 0,
+                                                  .count = tmp,
+                                                  .sample = ignore_timestamp,
+                                                  .generation = UE->prs_rx_clock.generation};
 
       } else
         LOG_E(PHY,"can't compensate: diff =%d\n", first_symbols);
@@ -1410,6 +1434,7 @@ void *UE_thread(void *arg)
   for (int i = 0; i < num_dl_actors; i++)
     shutdown_actor(&dl_actors[i]);
   destroy_actor(&sync_actor);
+  nr_prs_export_stop(prs_export);
   return NULL;
 }
 

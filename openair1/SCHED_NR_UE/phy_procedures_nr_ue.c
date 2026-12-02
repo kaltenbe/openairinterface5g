@@ -1225,7 +1225,9 @@ int pbch_processing(PHY_VARS_NR_UE *ue, const UE_nr_rxtx_proc_t *proc, nr_phy_da
                                                              .first_symbol = prs_config->SymbolStart,
                                                              .num_rbs = prs_config->NumRB,
                                                              .start_rb = prs_config->RBOffset};
-          nr_prs_channel_estimation(gNB_id, rsc_id, slot_prs, &prs_pdu, ue, proc, rxdataF);
+          UE_nr_rxtx_proc_t prs_proc = *proc;
+          prs_proc.prs_repetition = i;
+          nr_prs_channel_estimation(gNB_id, rsc_id, slot_prs, &prs_pdu, ue, &prs_proc, rxdataF);
         }
       } // for i
     } // for rsc_id

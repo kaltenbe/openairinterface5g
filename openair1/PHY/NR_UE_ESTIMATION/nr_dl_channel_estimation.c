@@ -406,6 +406,7 @@ int nr_prs_channel_estimation(uint8_t gNB_id,
           prs_meas[rxAnt]->rsrp_dBm);
 
     set_prs_dl_toa(prs_meas[rxAnt], dl_toa);
+
     const double pseudorange = ch_pwr > 0 ? nr_prs_pseudorange(frame_parms,
                                                                &proc->prs_rx_samples,
                                                                &ue->prs_epoch,
@@ -423,6 +424,26 @@ int nr_prs_channel_estimation(uint8_t gNB_id,
             proc->frame_rx,
             proc->nr_slot_rx,
             pseudorange);
+
+    if (ue->prs_measurements) {
+      prs_config_t config = ue->prs_vars[gNB_id]->prs_resource[rsc_id].prs_cfg;
+      config.SymbolStart = prs_pdu->first_symbol;
+      config.NumPRSSymbols = prs_pdu->num_symbols;
+      nr_prs_observation_t observation;
+      nr_prs_build_observation(frame_parms,
+                               &proc->rx_time,
+                               &config,
+                               gNB_id,
+                               rsc_id,
+                               rxAnt,
+                               proc->prs_repetition,
+                               dl_toa,
+                               ch_pwr > 0,
+                               prs_meas[rxAnt]->snr,
+                               prs_meas[rxAnt]->rsrp_dBm,
+                               &observation);
+      nr_prs_publish(ue->prs_measurements, &observation, frame_parms->slots_per_frame);
+    }
 
 #ifdef DEBUG_PRS_CHEST
     sprintf(filename, "%s%i%s", "PRSpilot_", rxAnt, ".m");

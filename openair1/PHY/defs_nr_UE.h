@@ -17,6 +17,7 @@
 
 #include "defs_nr_common.h"
 #include "PHY/NR_UE_ESTIMATION/nr_prs_pseudorange.h"
+#include "PHY/NR_UE_ESTIMATION/nr_prs_measurements.h"
 #include "PHY/defs_nr_sl_UE.h"
 #include "openair1/PHY/nr_phy_common/inc/nr_ue_phy_meas.h"
 #include "common/utils/threadPool/task_ans.h"
@@ -371,6 +372,8 @@ typedef struct PHY_VARS_NR_UE_s {
   NR_UE_PRS *prs_vars[NR_MAX_PRS_COMB_SIZE];
   uint8_t prs_active_gNBs;
   nr_prs_epoch_t prs_epoch;
+  nr_prs_measurements_t *prs_measurements;
+  nr_ue_rx_clock_t prs_rx_clock;
   NR_DL_UE_HARQ_t dl_harq_processes[2][NR_MAX_HARQ_PROCESSES];
   NR_UL_UE_HARQ_t ul_harq_processes[NR_MAX_HARQ_PROCESSES];
   NR_UL_UE_HARQ_t sl_harq_processes[NR_MAX_HARQ_PROCESSES];
@@ -517,6 +520,8 @@ typedef struct pdsch_scratch_s pdsch_scratch_t;
 typedef struct UE_nr_rxtx_proc_s {
   openair0_timestamp_t timestamp_tx;
   nr_prs_rx_samples_t prs_rx_samples;
+  nr_ue_rx_time_context_t rx_time;
+  int prs_repetition;
   int gNB_id;
   /// NR slot index within frame_tx [0 .. slots_per_frame - 1] to act upon for transmission
   int nr_slot_tx;
