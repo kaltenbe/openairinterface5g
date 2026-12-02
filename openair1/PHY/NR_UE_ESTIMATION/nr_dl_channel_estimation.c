@@ -406,6 +406,23 @@ int nr_prs_channel_estimation(uint8_t gNB_id,
           prs_meas[rxAnt]->rsrp_dBm);
 
     set_prs_dl_toa(prs_meas[rxAnt], dl_toa);
+    const double pseudorange = ch_pwr > 0 ? nr_prs_pseudorange(frame_parms,
+                                                               &proc->prs_rx_samples,
+                                                               &ue->prs_epoch,
+                                                               prs_pdu->first_symbol,
+                                                               prs_pdu->num_symbols,
+                                                               dl_toa)
+                                          : NAN;
+    prs_meas[rxAnt]->pseudorange_m = pseudorange;
+    if (isfinite(pseudorange))
+      LOG_I(PHY,
+            "[gNB %d][rsc %d][Rx %d][sfn %d][slot %d] DL PRS pseudorange %.6f m\n",
+            gNB_id,
+            rsc_id,
+            rxAnt,
+            proc->frame_rx,
+            proc->nr_slot_rx,
+            pseudorange);
 
 #ifdef DEBUG_PRS_CHEST
     sprintf(filename, "%s%i%s", "PRSpilot_", rxAnt, ".m");

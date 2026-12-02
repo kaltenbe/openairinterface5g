@@ -172,6 +172,20 @@ uint32_t get_samples_symbol_timestamp(const NR_DL_FRAME_PARMS *fp, int slot, int
   return get_samples_symbol_duration(fp, slot, 0, symbol);
 }
 
+uint32_t nr_slot_fep_fft_offset(const NR_DL_FRAME_PARMS *fp,
+                                unsigned int slot,
+                                unsigned int symbol,
+                                bool synchronized,
+                                bool sidelink)
+{
+  const unsigned int cp = fp->nb_prefix_samples;
+  const unsigned int cp0 = synchronized || sidelink ? fp->nb_prefix_samples0 : cp;
+  unsigned int offset = get_samples_slot_timestamp(fp, slot);
+  for (unsigned int s = slot * fp->symbols_per_slot; s <= slot * fp->symbols_per_slot + symbol; s++)
+    offset += s % (0x7 << fp->numerology_index) ? cp : cp0;
+  return offset + fp->ofdm_symbol_size * symbol - cp / fp->ofdm_offset_divisor;
+}
+
 uint32_t get_slot_from_timestamp(openair0_timestamp_t timestamp_rx, const NR_DL_FRAME_PARMS *fp)
 {
   timestamp_rx = timestamp_rx % fp->samples_per_frame;

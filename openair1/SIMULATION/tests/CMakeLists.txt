@@ -359,6 +359,13 @@ add_physim_test(physim.5g.nr_srssim.test39 "SRS: 8 ports, Combsize 2, Comb offse
 ######                           nr_prssim unit test                          ######
 ####################################################################################
 
+add_physim_test(physim.5g.nr_prssim.pseudorange "PRS timestamp and pseudorange, 2 synchronized gNBs"
+  nr_prssim -n20 -R106 -s20 -S20 -z2 -G2 -q)
+add_physim_test(physim.5g.nr_prssim.pseudorange_shift "PRS negative residual after RX window shift"
+  nr_prssim -n20 -R106 -s20 -S20 -z2 -G2 -q -w64)
+add_physim_test(physim.5g.nr_prssim.pseudorange_threequarter "PRS timestamp and pseudorange, three-quarter sampling"
+  nr_prssim -n20 -R106 -s20 -S20 -z2 -k -q)
+
 add_physim_test(physim.5g.nr_prssim.test1 "PRS: 30KHz SCS, 106 PRBs, Combsize 4, 4 symbols" nr_prssim -n300 -R106 -s0 -S5 -z2)
 add_physim_test(physim.5g.nr_prssim.test2 "PRS: 30KHz SCS, 106 PRBs, Combsize 2, 2 symbols" nr_prssim -n300 -R106 -s0 -S5 -z2 -e 2 -b 2)
 add_physim_test(physim.5g.nr_prssim.test3 "PRS: 30KHz SCS, 106 PRBs, Combsize 4, Threequarter sampling" nr_prssim -n300 -R106 -s0 -S5 -z2 -k)
