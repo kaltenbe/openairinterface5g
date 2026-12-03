@@ -7,6 +7,7 @@
 #define _GNU_SOURCE // For pthread_setname_np
 #include <pthread.h>
 #include <stdlib.h>
+#include <inttypes.h>
 #include <string.h>
 #include "executables/nr-ue-ru.h"
 #include "executables/nr-uesoftmodem.h"
@@ -971,7 +972,17 @@ void *UE_thread(void *arg)
   for(int i = 0; i < NUM_PROCESS_SLOT_TX_BARRIERS; i++) {
     dynamic_barrier_init(&UE->process_slot_tx_barriers[i]);
   }
+  if (get_nrUE_params()->prs_tx_epoch) {
+    uint64_t frame;
+    int64_t time_ns;
+    char extra;
+    if (sscanf(get_nrUE_params()->prs_tx_epoch, "%" SCNu64 ":%" SCNd64 "%c", &frame, &time_ns, &extra) == 2)
+      UE->prs_epoch = (nr_prs_epoch_t){.configured = true, .frame = frame, .tx_time_ns = time_ns};
+    else
+      LOG_E(PHY, "Invalid --prs-tx-epoch: expected FRAME:TIME_NS\n");
+  }
   nr_prs_sample_region_t first_symbol_region = {0};
+  bool prs_acquired = false;
   int shiftForNextFrame = 0;
   int intialSyncOffset = 0;
   openair0_timestamp_t sync_timestamp;
@@ -1139,6 +1150,9 @@ void *UE_thread(void *arg)
                              fp->nb_antennas_rx);
       AssertFatal(fp->ofdm_symbol_size + fp->nb_prefix_samples0 == ret, "read rf board failed %d", ret);
       first_symbol_region = (nr_prs_sample_region_t){.offset = 0, .count = ret, .sample = sync_timestamp};
+      if (prs_acquired)
+        UE->prs_epoch.configured = false;
+      prs_acquired = true;
 
       // we have the decoded frame index in the return of the synch process
       // and we shifted above to the first slot of next frame

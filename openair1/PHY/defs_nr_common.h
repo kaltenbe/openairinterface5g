@@ -262,6 +262,7 @@ typedef struct {
     float rsrp;
     float rsrp_dBm;
     int32_t reserved;
+    double pseudorange_m;
 } prs_meas_t;
 
 // rel16 prs k_prime table as per ts138.211 sec.7.4.1.7.2
@@ -282,6 +283,12 @@ uint32_t get_samples_slot_duration(const NR_DL_FRAME_PARMS *fp, unsigned int sta
 // Get timestamp of slot from start of frame
 uint32_t get_samples_slot_timestamp(const NR_DL_FRAME_PARMS *fp, unsigned int slot);
 // Get slot from timestamp
+uint32_t nr_slot_fep_fft_offset(const NR_DL_FRAME_PARMS *fp,
+                                unsigned int slot,
+                                unsigned int symbol,
+                                bool synchronized,
+                                bool sidelink);
+
 uint32_t get_slot_from_timestamp(openair0_timestamp_t timestamp_rx, const NR_DL_FRAME_PARMS *fp);
 // Get number of samples in the slot
 uint32_t get_samples_per_slot(int slot, const NR_DL_FRAME_PARMS *fp);

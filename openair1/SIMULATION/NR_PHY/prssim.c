@@ -63,6 +63,8 @@ int main(int argc, char *argv[])
   int n_gnb = 1;
   int n_rsc = 1;
   bool share_comb_offset = false;
+  bool verify_pseudorange = false;
+  int rx_window_shift = 0;
   uint8_t extended_prefix_flag = 0;
   SCM_t channel_model = AWGN;
   corr_level_t corr_level = CORR_LEVEL_LOW;
@@ -97,13 +99,21 @@ int main(int argc, char *argv[])
   InitSinLUT();
 
   int c;
-  while ((c = getopt(argc, argv, "--:O:a:b:ce:f:g:hkn:o:ps:r:u:z:G:H:L:M:N:PR:S:")) != -1) {
+  while ((c = getopt(argc, argv, "--:O:a:b:ce:f:g:hkn:o:pqs:r:u:w:z:G:H:L:M:N:PR:S:")) != -1) {
     /* ignore long options starting with '--', option '-O' and their arguments that are handled by configmodule */
     /* with this opstring getopt returns 1 for non-option arguments, refer to 'man 3 getopt' */
     if (c == 1 || c == '-' || c == 'O')
       continue;
 
     switch (c) {
+      case 'q':
+        verify_pseudorange = true;
+        break;
+      case 'w':
+        rx_window_shift = atoi(optarg);
+        AssertFatal(rx_window_shift >= 0, "RX window shift must be nonnegative\n");
+        break;
+
       case 'a':
         prs_start_symbol = atoi(optarg);
         AssertFatal(prs_start_symbol >= 0 && prs_start_symbol <= 12, "start_symbol %d is not in 0..12\n", prs_start_symbol);
@@ -272,6 +282,8 @@ int main(int argc, char *argv[])
         printf("-h This message\n");
         printf("-H Slot number of the first PRS resource\n");
         printf("-k 3/4 sampling\n");
+        printf("-q Verify timestamped PRS pseudoranges through the production estimator\n");
+        printf("-w RX window shift in samples (requires -q)\n");
         printf("-L <log level, 0(errors), 1(warning), 2(info) 3(debug) 4 (trace)>\n");
         printf("-M Number of PRS resources per gNB\n");
         printf("-n Number of trials to simulate\n");
@@ -449,6 +461,24 @@ int main(int argc, char *argv[])
     }
   }
 
+  const int64_t measurement_sample_epoch = INT64_C(9007199254740992);
+  const int64_t measurement_time_epoch = INT64_C(1700000000000000000);
+  if (verify_pseudorange) {
+    c16_t peak_input[16] = {0};
+    int peak_index, peak_power;
+    peak_estimator(peak_input, 16, &peak_index, &peak_power, 0);
+    AssertFatal(peak_index == 0 && peak_power == 0, "No-detection result changed\n");
+    peak_input[0].r = 100;
+    peak_estimator(peak_input, 16, &peak_index, &peak_power, 1);
+    AssertFatal(peak_index == 0 && peak_power > 0, "Valid zero-delay peak not distinguished\n");
+    UE->prs_epoch = (nr_prs_epoch_t){.configured = true,
+                                     .rx_sample = measurement_sample_epoch,
+                                     .rx_time_ns = measurement_time_epoch,
+                                     .tx_time_ns = measurement_time_epoch};
+  }
+  AssertFatal(!rx_window_shift || verify_pseudorange, "-w requires -q\n");
+  AssertFatal(rx_window_shift <= fp->nb_prefix_samples / 2, "RX window shift exceeds supported test range\n");
+
   //----------- gNB TX PRS procedures ---------------------
   bool was_symbol_used[NR_SYMBOLS_PER_SLOT] = {0};
   for (i = prs_start_symbol; i < prs_start_symbol + prs_num_symbols; i++)
@@ -537,8 +567,25 @@ int main(int argc, char *argv[])
                   0, // PTRS_BITMAP,
                   n_rx);
 
+        if (rx_window_shift) {
+          for (int a = 0; a < n_rx; a++) {
+            c16_t *samples = UE->common_vars.rxdata[a] + slot_offset;
+            memmove(samples, samples + rx_window_shift, (slot_len_r - rx_window_shift) * sizeof(*samples));
+            memset(samples + slot_len_r - rx_window_shift, 0, rx_window_shift * sizeof(*samples));
+          }
+        }
+
         //----------- UE RX PRS procedures ---------------------
         UE_nr_rxtx_proc_t proc = {.frame_rx = frame, .frame_tx = frame, .nr_slot_rx = slot_r, .nr_slot_tx = slot_r};
+        if (verify_pseudorange) {
+          proc.prs_rx_samples =
+              (nr_prs_rx_samples_t){.frame = frame,
+                                    .slot = slot_r,
+                                    .region = {{.offset = slot_offset,
+                                                .count = slot_len_r,
+                                                .sample = measurement_sample_epoch + (int64_t)frame * fp->samples_per_frame
+                                                          + slot_offset + rx_window_shift}}};
+        }
         start_meas(&prs_rx_stats);
         for (int l = prs_start_symbol; l < prs_start_symbol + prs_num_symbols; l++)
           nr_slot_fep(UE, fp, frame, slot_r, l, rxdataF, link_type_dl, 0, UE->common_vars.rxdata);
@@ -546,6 +593,18 @@ int main(int argc, char *argv[])
           for (i = 0; i < n_rx; i++)
             prs_meas[g][r][i]->next_dl_toa = prs_meas[g][r][i]->dl_toa;
           nr_prs_channel_estimation(g, r, slot_r, &prs_config_pdu[g][r], UE, &proc, rxdataF);
+          if (verify_pseudorange) {
+            for (int a = 0; a < n_rx; a++) {
+              const float legacy = prs_meas[g][r][a]->dl_toa[0];
+              if (legacy == delay[g] - rx_window_shift) {
+                const double expected = delay[g] * 299792458.0 / ((double)fp->samples_per_subframe * 1000);
+                AssertFatal(isfinite(prs_meas[g][r][a]->pseudorange_m) && fabs(prs_meas[g][r][a]->pseudorange_m - expected) < 1e-5,
+                            "PRS pseudorange mismatch: expected %.9f, measured %.9f\n",
+                            expected,
+                            prs_meas[g][r][a]->pseudorange_m);
+              }
+            }
+          }
         }
         stop_meas(&prs_rx_stats);
 
@@ -554,7 +613,7 @@ int main(int argc, char *argv[])
             float toa = prs_meas[g][r][ant_idx]->dl_toa[0];
             if (n_trials == 1)
               printf("[gNB %d][rsc %d][RX ant %d] PRS estimated: ToA %.1f samples\n", g, r, ant_idx, toa);
-            if (toa == delay[g])
+            if (toa == delay[g] - rx_window_shift)
               toa_count[g][r]++;
           }
         }

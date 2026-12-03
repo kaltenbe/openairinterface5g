@@ -17,6 +17,7 @@
 
 #include "defs_nr_common.h"
 #include "PHY/NR_UE_ESTIMATION/nr_prs_rx_samples.h"
+#include "PHY/NR_UE_ESTIMATION/nr_prs_pseudorange.h"
 #include "PHY/defs_nr_sl_UE.h"
 #include "openair1/PHY/nr_phy_common/inc/nr_ue_phy_meas.h"
 #include "common/utils/threadPool/task_ans.h"
@@ -370,6 +371,7 @@ typedef struct PHY_VARS_NR_UE_s {
   NR_UE_PRACH *prach_vars[NUMBER_OF_CONNECTED_gNB_MAX];
   NR_UE_PRS *prs_vars[NR_MAX_PRS_COMB_SIZE];
   uint8_t prs_active_gNBs;
+  nr_prs_epoch_t prs_epoch;
   NR_DL_UE_HARQ_t dl_harq_processes[2][NR_MAX_HARQ_PROCESSES];
   NR_UL_UE_HARQ_t ul_harq_processes[NR_MAX_HARQ_PROCESSES];
   NR_UL_UE_HARQ_t sl_harq_processes[NR_MAX_HARQ_PROCESSES];

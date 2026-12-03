@@ -91,6 +91,8 @@ extern uint16_t ue_id_g;
   {"ue-fd",                    "Frequency-domain I/O through the UE Low-PHY (executables/ue_fd)",  PARAMFLAG_BOOL,  .iptr=&nrUE_params.use_ue_fd, .defintval=0, TYPE_INT, 0}, \
   {"ue-fd-sync-timeout",       "FD-UE sync search timeout in ms (default 5000)", 0, .iptr=&nrUE_params.ue_fd_sync_timeout_ms, .defintval=5000, TYPE_INT, 0}, \
   {"sync-ref",                     CONFIG_HLP_SL_SYNCSOURCEUE, 0,               .uptr=&(nrUE_params.sync_ref),               .defuintval=0,     TYPE_UINT32,   0}, \
+  {"prs-tx-epoch", "PRS transmit epoch FRAME:TIME_NS on the normalized UE clock", 0, \
+    .strptr=&nrUE_params.prs_tx_epoch, .defstrval=NULL, TYPE_STRING, 0}, \
   {"ue-start-spacing",             CONFIG_HLP_UE_START_SPACING, 0,              .iptr=&nrUE_params.ue_start_spacing_ms,      .defintval=0,      TYPE_INT,      0}, \
 }
 // clang-format on
@@ -107,6 +109,7 @@ typedef struct {
   int chest_freq;
   int chest_time;
   int no_timing_correction;
+  char *prs_tx_epoch;
   int nb_antennas_rx;
   int nb_antennas_tx;
   int N_RB_DL;
