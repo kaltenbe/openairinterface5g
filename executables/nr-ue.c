@@ -971,6 +971,7 @@ void *UE_thread(void *arg)
   for(int i = 0; i < NUM_PROCESS_SLOT_TX_BARRIERS; i++) {
     dynamic_barrier_init(&UE->process_slot_tx_barriers[i]);
   }
+  nr_prs_sample_region_t first_symbol_region = {0};
   int shiftForNextFrame = 0;
   int intialSyncOffset = 0;
   openair0_timestamp_t sync_timestamp;
@@ -1137,6 +1138,8 @@ void *UE_thread(void *arg)
                              fp->ofdm_symbol_size + fp->nb_prefix_samples0,
                              fp->nb_antennas_rx);
       AssertFatal(fp->ofdm_symbol_size + fp->nb_prefix_samples0 == ret, "read rf board failed %d", ret);
+      first_symbol_region = (nr_prs_sample_region_t){.offset = 0, .count = ret, .sample = sync_timestamp};
+
       // we have the decoded frame index in the return of the synch process
       // and we shifted above to the first slot of next frame
       const int prev_frame_rx = (absolute_slot / nb_slot_frame) % MAX_FRAME_NUMBER;
@@ -1259,6 +1262,22 @@ void *UE_thread(void *arg)
     metadata meta = {.slot =  curMsg.proc.nr_slot_rx, .frame =  curMsg.proc.frame_rx};
     UEscopeCopyWithMetadata(UE, ueTimeDomainSamples, rxp[0] - firstSymSamp, sizeof(c16_t), 1, readBlockSize, 0, &meta);
     AssertFatal(readBlockSize == tmp, "read to rf board failed %d", tmp);
+    // The first symbol was obtained by the preceding read, including at a frame boundary.
+    const uint32_t slot_start = get_samples_slot_timestamp(fp, slot_nr);
+    curMsg.proc.prs_rx_samples =
+        (nr_prs_rx_samples_t){.frame = (uint64_t)curMsg.proc.hfn_rx * MAX_FRAME_NUMBER + curMsg.proc.frame_rx,
+                              .slot = slot_nr,
+                              .region = {first_symbol_region,
+                                         {.offset = slot_start + firstSymSamp,
+                                          .count = min(readBlockSize, get_samples_per_slot(slot_nr, fp) - firstSymSamp),
+                                          .sample = rx_timestamp}}};
+    if (ntn_koffset || UE->sl_mode)
+      curMsg.proc.prs_rx_samples.region[0].count = curMsg.proc.prs_rx_samples.region[1].count = 0;
+    if (slot_nr != nb_slot_frame - 1)
+      first_symbol_region = (nr_prs_sample_region_t){.offset = slot_start + get_samples_per_slot(slot_nr, fp),
+                                                     .count = get_firstSymSamp(slot_nr + 1, fp),
+                                                     .sample = rx_timestamp + get_samples_per_slot(slot_nr, fp) - firstSymSamp};
+
     struct timespec current_time;
     if (clock_gettime(CLOCK_REALTIME, &current_time)) {
       LOG_E(PHY, "clock_gettime failed\n");
@@ -1272,6 +1291,7 @@ void *UE_thread(void *arg)
         openair0_timestamp_t ignore_timestamp;
         int tmp = nrue_ru_read(UE, &ignore_timestamp, (void **)UE->common_vars.rxdata, first_symbols, fp->nb_antennas_rx);
         AssertFatal(first_symbols == tmp, "read to rf board failed %d", tmp);
+        first_symbol_region = (nr_prs_sample_region_t){.offset = 0, .count = tmp, .sample = ignore_timestamp};
 
       } else
         LOG_E(PHY,"can't compensate: diff =%d\n", first_symbols);
