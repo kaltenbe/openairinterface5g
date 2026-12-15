@@ -4189,6 +4189,11 @@ void *rrc_gnb_task(void *args_p)
         rrc_gNB_free_Handover_Command(&NGAP_HANDOVER_COMMAND(msg_p)); // Free transfered NG message
         break;
 
+      case NRPPA_ASSISTANCE_CONTROL:
+        rrc_gNB_process_assistance_control(RC.nrrrc[instance], &NRPPA_ASSISTANCE_CONTROL(msg_p));
+        nrppa_free_assistance_control(&NRPPA_ASSISTANCE_CONTROL(msg_p));
+        break;
+
       case NRPPA_TRP_INFORMATION_REQ:
         rrc_gNB_process_trp_information_request(RC.nrrrc[instance], &NRPPA_TRP_INFORMATION_REQ(msg_p));
         free_nrppa_trp_information_request(&NRPPA_TRP_INFORMATION_REQ(msg_p));

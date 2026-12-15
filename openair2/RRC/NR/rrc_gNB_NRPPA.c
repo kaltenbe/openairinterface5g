@@ -6,10 +6,13 @@
 #include "openair2/COMMON/nrppa_messages_types.h"
 #include "openair2/COMMON/f1ap_messages_types.h"
 #include "rrc_gNB_du.h"
+#include "rrc_cell_management.h"
 #include "openair2/F1AP/lib/f1ap_positioning.h"
 #include "openair3/NRPPA/nrppa_gNB_ue_context.h"
 #include "openair2/RRC/NR/rrc_gNB_UE_context.h"
 #include "openair2/F1AP/f1ap_ids.h"
+#include "openair2/F1AP/f1ap_common.h"
+#include "common/utils/alg/foreach.h"
 
 static nrppa_trp_reference_point_type_t f1ap2nrppa_reference_point_type(const f1ap_trp_reference_point_type_t *in)
 {
@@ -1358,4 +1361,66 @@ void rrc_CU_process_positioning_measurement_failure(f1ap_positioning_measurement
   nrppa_msg->cause = f1ap2nrppa_encode_cause(f1ap_msg->cause, f1ap_msg->cause_value);
   LOG_I(NR_RRC, "Sending NRPPA_MEASUREMENT_FAILURE to TASK_NRPPA\n");
   itti_send_msg_to_task(TASK_NRPPA, 0, msg_fail);
+}
+
+static bool assistance_cell_matches(const nrppa_assistance_cell_t *target, const nr_rrc_cell_info_t *info)
+{
+  const uint8_t *p = target->plmn;
+  int mcc = (p[0] & 15) * 100 + (p[0] >> 4) * 10 + (p[1] & 15);
+  int digits = (p[1] >> 4) == 15 ? 2 : 3;
+  int mnc = (p[2] & 15) * (digits == 2 ? 10 : 100) + (p[2] >> 4) * (digits == 2 ? 1 : 10);
+  if (digits == 3)
+    mnc += p[1] >> 4;
+  return target->nr_cell_id == info->cell_id && info->plmn.mcc == mcc && info->plmn.mnc == mnc &&
+         info->plmn.mnc_digit_length == digits;
+}
+
+void rrc_gNB_process_assistance_control(gNB_RRC_INST *rrc, const nrppa_assistance_control_t *control)
+{
+  typedef struct { nr_rrc_du_container_t *du; nr_rrc_cell_container_t *cell; bool selected; } destination_t;
+  size_t count = 0;
+  nr_rrc_du_container_t *du;
+  RB_FOREACH(du, rrc_du_tree, &rrc->dus) {
+    FOR_EACH_SEQ_ARR(nr_rrc_cell_container_t **, cell, &du->cells)
+      count++;
+  }
+  if (!count || !rrc->mac_rrc.pos_assistance_control) {
+    LOG_E(NR_RRC, "No connected cell available for NRPPa assistance transaction %u\n", control->transaction_id);
+    return;
+  }
+  destination_t *destinations = calloc_or_fail(count, sizeof(*destinations));
+  size_t index = 0;
+  RB_FOREACH(du, rrc_du_tree, &rrc->dus) {
+    FOR_EACH_SEQ_ARR(nr_rrc_cell_container_t **, cell, &du->cells) {
+      destinations[index++] = (destination_t){.du = du, .cell = *cell, .selected = !control->cells_present};
+    }
+  }
+  for (size_t i = 0; i < control->cell_count; i++) {
+    size_t matches = 0, selected = 0;
+    for (size_t j = 0; j < count; j++) {
+      if (assistance_cell_matches(&control->cells[i], &destinations[j].cell->info)) {
+        matches++;
+        selected = j;
+      }
+    }
+    if (matches != 1) {
+      LOG_E(NR_RRC, "NRPPa assistance transaction %u has an unknown or ambiguous cell\n", control->transaction_id);
+      free(destinations);
+      return;
+    }
+    destinations[selected].selected = true;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (!destinations[i].selected)
+      continue;
+    const nr_rrc_cell_info_t *cell = &destinations[i].cell->info;
+    f1ap_pos_assistance_control_t msg = {.transaction_id = F1AP_get_next_transaction_identifier(0, 0),
+                                         .start = control->start,
+                                         .has_cell = true,
+                                         .cell = {.plmn = cell->plmn, .nr_cellid = cell->cell_id},
+                                         .assistance = control->assistance,
+                                         .assistance_length = control->assistance_len};
+    rrc->mac_rrc.pos_assistance_control(destinations[i].du->assoc_id, &msg);
+  }
+  free(destinations);
 }

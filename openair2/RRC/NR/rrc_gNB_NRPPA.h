@@ -9,6 +9,7 @@
 #include "openair2/COMMON/nrppa_messages_types.h"
 #include "openair2/COMMON/f1ap_messages_types.h"
 
+void rrc_gNB_process_assistance_control(gNB_RRC_INST *rrc, const nrppa_assistance_control_t *control);
 void rrc_gNB_process_trp_information_request(gNB_RRC_INST *rrc, const nrppa_trp_information_req_t *msg);
 void rrc_CU_process_trp_information_response(f1ap_trp_information_resp_t *f1ap_msg);
 void rrc_gNB_process_positioning_information_request(gNB_RRC_INST *rrc, const nrppa_positioning_information_req_t *msg);

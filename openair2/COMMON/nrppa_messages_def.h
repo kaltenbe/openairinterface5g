@@ -4,6 +4,8 @@
 
 #include "openair2/COMMON/nrppa_messages_types.h"
 
+MESSAGE_DEF(NRPPA_ASSISTANCE_CONTROL, MESSAGE_PRIORITY_MED, nrppa_assistance_control_t, nrppa_assistance_control)
+
 // LMF -> CU
 MESSAGE_DEF(NRPPA_TRP_INFORMATION_REQ, MESSAGE_PRIORITY_MED, nrppa_trp_information_req_t, nrppa_trp_information_req)
 MESSAGE_DEF(NRPPA_TRP_INFORMATION_RESP, MESSAGE_PRIORITY_MED, nrppa_trp_information_resp_t, nrppa_trp_information_resp)
