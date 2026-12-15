@@ -102,7 +102,10 @@ typedef struct UE_RRC_SI_INFO_NR_r17_s {
 
 typedef struct UE_RRC_SI_INFO_NR_s {
   bool sib_pending;
-  uint32_t default_otherSI_map[MAX_SI_GROUPS];
+  uint32_t default_otherSI_map[MAX_ORDINARY_SI_GROUPS];
+  unsigned pos_si_map[MAX_SI_GROUPS];
+  bool pos_sib_prs_valid;
+  struct LPP_NR_UEB_TRP_LocationData_r16 *pos_sib_location;
   bool sib1_validity;
   NR_timer_t sib1_timer;
   /// stored SIB1, to revert back to the source PCell upon T304 expiry

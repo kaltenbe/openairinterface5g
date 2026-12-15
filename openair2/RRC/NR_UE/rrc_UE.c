@@ -20,14 +20,21 @@
 #include "NR_RRCReconfiguration.h"
 #include "NR_MeasConfig.h"
 #include "NR_UL-DCCH-Message.h"
+#include "NR_PosSystemInformation-r16-IEs.h"
+#include "NR_SIBpos-r16.h"
 #include "uper_encoder.h"
 #include "uper_decoder.h"
+#include "LPP_AssistanceDataSIBelement-r15.h"
+#include "LPP_NR-DL-PRS-AssistanceData-r16.h"
+#include "LPP_NR-UEB-TRP-LocationData-r16.h"
 
+#include "RRC/NR/rrc_possib.h"
 #include "rrc_defs.h"
 #include "rrc_proto.h"
 #include "verify_RRC.h"
 #include "L2_interface_ue.h"
 #include "LAYER2/NR_MAC_UE/mac_proto.h"
+#include "lpp_prs_ue.h"
 
 #include "intertask_interface.h"
 
@@ -128,6 +135,91 @@ static void nr_rrc_send_msg_to_mac(NR_UE_RRC_INST_t *rrc, nr_mac_rrc_message_t *
   pushNotifiedFIFO(rrc->mac_input_nf, nf_msg);
 }
 
+static bool nr_rrc_decode_pos_sib(const NR_SIBpos_r16_t *pos_sib, asn_TYPE_descriptor_t *descriptor, void **out)
+{
+  LPP_AssistanceDataSIBelement_r15_t *element = NULL;
+  const OCTET_STRING_t *outer = &pos_sib->assistanceDataSIB_Element_r16;
+  asn_dec_rval_t result = uper_decode_complete(NULL, &asn_DEF_LPP_AssistanceDataSIBelement_r15,
+                                                (void **)&element, outer->buf, outer->size);
+  bool ok = result.code == RC_OK && result.consumed == outer->size && element;
+  if (ok) {
+    const OCTET_STRING_t *inner = &element->assistanceDataElement_r15;
+    result = uper_decode_complete(NULL, descriptor, out, inner->buf, inner->size);
+    ok = result.code == RC_OK && result.consumed == inner->size && *out;
+  }
+  ASN_STRUCT_FREE(asn_DEF_LPP_AssistanceDataSIBelement_r15, element);
+  if (!ok) {
+    ASN_STRUCT_FREE(*descriptor, *out);
+    *out = NULL;
+    LOG_E(NR_RRC, "[UE] Failed to decode PosSIB %s\n", descriptor->name);
+  }
+  return ok;
+}
+
+static bool nr_rrc_decode_pos_sib_prs(NR_UE_RRC_INST_t *rrc, const NR_SIBpos_r16_t *pos_sib)
+{
+  LPP_NR_DL_PRS_AssistanceData_r16_t *assistance = NULL;
+  if (!nr_rrc_decode_pos_sib(pos_sib, &asn_DEF_LPP_NR_DL_PRS_AssistanceData_r16, (void **)&assistance))
+    return false;
+
+  nr_ue_prs_configuration_t *configuration = calloc_or_fail(1, sizeof(*configuration));
+  bool decoded = lpp_nr_prs_assistance_to_configuration(assistance, NR_PRS_SOURCE_POS_SIB, configuration);
+  if (decoded) {
+    static uint32_t generation;
+    configuration->generation = ++generation;
+    nr_mac_rrc_message_t message = {0};
+    message.payload_type = NR_MAC_RRC_CONFIG_PRS;
+    message.payload.config_prs.configuration = configuration;
+    const unsigned num_targets = configuration->num_targets;
+    nr_rrc_send_msg_to_mac(rrc, &message);
+    LOG_I(NR_RRC, "[UE] PosSIB 6-1 acquired PRS assistance for %u target(s)\n", num_targets);
+  } else {
+    LOG_E(NR_RRC, "[UE] PosSIB contains unsupported NR-DL-PRS-AssistanceData-r16\n");
+    free(configuration);
+  }
+
+  ASN_STRUCT_FREE(asn_DEF_LPP_NR_DL_PRS_AssistanceData_r16, assistance);
+  return decoded;
+}
+
+static void nr_rrc_decode_pos_system_information(NR_UE_RRC_INST_t *rrc,
+                                                  NR_UE_RRC_SI_INFO *SI_info,
+                                                  const NR_SystemInformation_t *si)
+{
+  const struct NR_SystemInformation__criticalExtensions__criticalExtensionsFuture_r16 *future =
+      si->criticalExtensions.choice.criticalExtensionsFuture_r16;
+  if (future == NULL
+      || future->present != NR_SystemInformation__criticalExtensions__criticalExtensionsFuture_r16_PR_posSystemInformation_r16
+      || future->choice.posSystemInformation_r16 == NULL) {
+    LOG_D(NR_RRC, "[UE] Received unsupported future SystemInformation extension\n");
+    return;
+  }
+
+  const NR_PosSystemInformation_r16_IEs_t *pos_information = future->choice.posSystemInformation_r16;
+  for (int i = 0; i < pos_information->posSIB_TypeAndInfo_r16.list.count; ++i) {
+    const PosSystemInformation_r16_IEs__posSIB_TypeAndInfo_r16__Member *member =
+        pos_information->posSIB_TypeAndInfo_r16.list.array[i];
+    switch (member->present) {
+      case NR_PosSystemInformation_r16_IEs__posSIB_TypeAndInfo_r16__Member_PR_posSib6_1_r16:
+        if (member->choice.posSib6_1_r16)
+          SI_info->pos_sib_prs_valid |= nr_rrc_decode_pos_sib_prs(rrc, member->choice.posSib6_1_r16);
+        break;
+      case NR_PosSystemInformation_r16_IEs__posSIB_TypeAndInfo_r16__Member_PR_posSib6_2_r16: {
+        LPP_NR_UEB_TRP_LocationData_r16_t *location = NULL;
+        if (member->choice.posSib6_2_r16
+            && nr_rrc_decode_pos_sib(member->choice.posSib6_2_r16, &asn_DEF_LPP_NR_UEB_TRP_LocationData_r16, (void **)&location)) {
+          ASN_STRUCT_FREE(asn_DEF_LPP_NR_UEB_TRP_LocationData_r16, SI_info->pos_sib_location);
+          SI_info->pos_sib_location = location;
+          LOG_I(NR_RRC, "[UE] PosSIB 6-2 acquired TRP location assistance\n");
+        }
+        break;
+      }
+      default:
+        LOG_D(NR_RRC, "[UE] Ignoring unsupported PosSIB type %d\n", member->present);
+        break;
+    }
+  }
+}
 /** @brief Ask MAC to start or restart random access
  * @param rrc   UE RRC instance
  * @param cause Why RA is started (setup, T300, post-SIB, re-establishment) */
@@ -289,10 +381,19 @@ static void nr_rrc_process_ntnconfig(NR_UE_RRC_INST_t *rrc, NR_UE_RRC_SI_INFO *S
 
 static void nr_decode_SI(NR_UE_RRC_SI_INFO *SI_info, NR_SystemInformation_t *si, NR_UE_RRC_INST_t *rrc, int hfn, int frame)
 {
-  if (si->criticalExtensions.present != NR_SystemInformation__criticalExtensions_PR_systemInformation) {
-    LOG_W(NR_RRC, "Not implemented SystemInformation criticalExtension version\n");
+  if (si->criticalExtensions.present == NR_SystemInformation__criticalExtensions_PR_criticalExtensionsFuture_r16) {
+    nr_rrc_decode_pos_system_information(rrc, SI_info, si);
     return;
   }
+
+  if (si->criticalExtensions.present != NR_SystemInformation__criticalExtensions_PR_systemInformation) {
+    LOG_D(NR_RRC, "[UE] Unknown criticalExtension version (not Rel16)\n");
+    return;
+  }
+
+  LOG_D(NR_RRC,
+        "[UE] si->criticalExtensions.choice.NR_SystemInformation_t->sib_TypeAndInfo.list.count %d\n",
+        si->criticalExtensions.choice.systemInformation->sib_TypeAndInfo.list.count);
 
   NR_SIB19_r17_t *sib19 = NULL;
   for (int i = 0; i < si->criticalExtensions.choice.systemInformation->sib_TypeAndInfo.list.count; i++) {
@@ -400,12 +501,12 @@ static void nr_rrc_configure_default_SI(NR_UE_RRC_SI_INFO *SI_info,
                                         NR_SI_SchedulingInfo_t *si_SchedulingInfo,
                                         NR_SI_SchedulingInfo_v1700_t *si_SchedulingInfo_v1700)
 {
-  for (int i = 0; i < MAX_SI_GROUPS; i++)
+  for (int i = 0; i < MAX_ORDINARY_SI_GROUPS; i++)
     SI_info->default_otherSI_map[i] = 0;
   int nb_groups = 0;
   if (si_SchedulingInfo) {
     nb_groups = si_SchedulingInfo->schedulingInfoList.list.count;
-    AssertFatal(nb_groups <= MAX_SI_GROUPS, "Exceeding max number of SI groups configured\n");
+    AssertFatal(nb_groups <= MAX_ORDINARY_SI_GROUPS, "Exceeding max number of SI groups configured\n");
     for (int i = 0; i < nb_groups; i++) {
       NR_SchedulingInfo_t *schedulingInfo = si_SchedulingInfo->schedulingInfoList.list.array[i];
       for (int j = 0; j < schedulingInfo->sib_MappingInfo.list.count; j++) {
@@ -418,7 +519,7 @@ static void nr_rrc_configure_default_SI(NR_UE_RRC_SI_INFO *SI_info,
   if (si_SchedulingInfo_v1700) {
     int start_idx = nb_groups;
     nb_groups += si_SchedulingInfo_v1700->schedulingInfoList2_r17.list.count;
-    AssertFatal(nb_groups <= MAX_SI_GROUPS, "Exceeding max number of SI groups configured\n");
+    AssertFatal(nb_groups <= MAX_ORDINARY_SI_GROUPS, "Exceeding max number of SI groups configured\n");
     for (int i = 0; i < si_SchedulingInfo_v1700->schedulingInfoList2_r17.list.count; i++) {
       NR_SchedulingInfo2_r17_t *schedulingInfo2 = si_SchedulingInfo_v1700->schedulingInfoList2_r17.list.array[i];
       for (int j = 0; j < schedulingInfo2->sib_MappingInfo_r17.list.count; j++) {
@@ -428,6 +529,31 @@ static void nr_rrc_configure_default_SI(NR_UE_RRC_SI_INFO *SI_info,
         }
       }
     }
+  }
+}
+
+static void nr_rrc_invalidate_pos_sibs(NR_UE_RRC_SI_INFO *si)
+{
+  si->pos_sib_prs_valid = false;
+  asn1cFreeStruc(asn_DEF_LPP_NR_UEB_TRP_LocationData_r16, si->pos_sib_location);
+}
+
+static void nr_rrc_configure_pos_si(NR_UE_RRC_SI_INFO *SI_info,
+                                    const NR_SIB1_v1610_IEs_t *sib1_v1610,
+                                    int scheduling_index)
+{
+  memset(SI_info->pos_si_map, 0, sizeof(SI_info->pos_si_map));
+  nr_rrc_invalidate_pos_sibs(SI_info);
+  if (!sib1_v1610 || !sib1_v1610->posSI_SchedulingInfo_r16)
+    return;
+
+  const NR_PosSI_SchedulingInfo_r16_t *pos_scheduling = sib1_v1610->posSI_SchedulingInfo_r16;
+  for (int i = 0; i < pos_scheduling->posSchedulingInfoList_r16.list.count; i++) {
+    const unsigned types = nr_ue_pos_si_types(pos_scheduling->posSchedulingInfoList_r16.list.array[i]);
+    if (!types)
+      continue;
+    AssertFatal(scheduling_index < MAX_SI_GROUPS, "Exceeding max number of SI groups configured\n");
+    SI_info->pos_si_map[scheduling_index++] = types;
   }
 }
 
@@ -441,7 +567,7 @@ static bool verify_NTN_access(const NR_UE_RRC_SI_INFO *SI_info, const NR_SIB1_v1
 
   uint32_t sib19_mask = 1 << (NR_SIB_TypeInfo_v1700__sibType_r17__type1_r17_sibType19 + 13);
   int sib19_present = false;
-  for (int i = 0; i < MAX_SI_GROUPS; i++) {
+  for (int i = 0; i < MAX_ORDINARY_SI_GROUPS; i++) {
     sib19_present = SI_info->default_otherSI_map[i] & sib19_mask;
     if (sib19_present)
       break;
@@ -554,6 +680,9 @@ static bool nr_rrc_process_sib1(NR_UE_RRC_INST_t *rrc, NR_UE_RRC_SI_INFO *SI_inf
   SI_info->si_windowlength = (sib1->si_SchedulingInfo) ? sib1->si_SchedulingInfo->si_WindowLength : 0;
   // configure default SI
   nr_rrc_configure_default_SI(SI_info, sib1->si_SchedulingInfo, si_SchedInfo_v1700);
+  const int normal_si_count = sib1->si_SchedulingInfo ? sib1->si_SchedulingInfo->schedulingInfoList.list.count : 0;
+  const int rel17_si_count = si_SchedInfo_v1700 ? si_SchedInfo_v1700->schedulingInfoList2_r17.list.count : 0;
+  nr_rrc_configure_pos_si(SI_info, sib1->nonCriticalExtension, normal_si_count + rel17_si_count);
   rrc->is_NTN_UE = verify_NTN_access(SI_info, sib1_v1700);
   if (rrc->is_NTN_UE)
     get_sib19_schedinfo(SI_info, si_SchedInfo_v1700);
@@ -2124,7 +2253,7 @@ static int check_si_status(NR_UE_RRC_SI_INFO *SI_info)
   if (!SI_info->sib1_validity)
     return 1;
   else {
-    for (int j = 0; j < MAX_SI_GROUPS; j++) {
+    for (int j = 0; j < MAX_ORDINARY_SI_GROUPS; j++) {
       if (!SI_info->default_otherSI_map[j])
         continue;
       // Check if RRC has configured default SI
@@ -2144,6 +2273,11 @@ static int check_si_status(NR_UE_RRC_SI_INFO *SI_info)
       }
     }
   }
+  const unsigned acquired = (SI_info->pos_sib_prs_valid ? NR_POS_SIB_6_1 : 0)
+                            | (SI_info->pos_sib_location ? NR_POS_SIB_6_2 : 0);
+  for (int i = 0; i < MAX_SI_GROUPS; i++)
+    if (SI_info->pos_si_map[i] & ~acquired)
+      return 2 + i;
   return 0;
 }
 
@@ -2191,6 +2325,7 @@ static void nr_rrc_ue_decode_NR_BCCH_BCH_Message(NR_UE_RRC_INST_t *rrc,
     if (cell_changed) {
       SI_info->sib1_validity = false;
       SI_info->sib_pending = false;
+      nr_rrc_invalidate_pos_sibs(SI_info);
     }
 
     // apply the default MAC Cell Group configuration
@@ -2365,7 +2500,7 @@ static void nr_rrc_ue_decode_NR_BCCH_DL_SCH_Message(NR_UE_RRC_INST_t *rrc,
         }
         break;
       case NR_BCCH_DL_SCH_MessageType__c1_PR_systemInformation:
-        RRCLOG_I("%d:%d Decoding SI\n", frame, slot);
+        RRCLOG_D("%d:%d Decoding SI\n", frame, slot);
         NR_SystemInformation_t *si = bcch_message->message.choice.c1->choice.systemInformation;
         nr_decode_SI(SI_info, si, rrc, hfn, frame);
         break;
@@ -3950,8 +4085,10 @@ void nr_rrc_going_to_IDLE(NR_UE_RRC_INST_t *rrc,
     NR_UE_RRC_SI_INFO *SI_info = &nb->SInfo;
     init_SI_timers(SI_info);
     SI_info->sib_pending = false;
-    if (!preserve_camped_context)
+    if (!preserve_camped_context) {
       SI_info->sib1_validity = false;
+      nr_rrc_invalidate_pos_sibs(SI_info);
+    }
     SI_info->sib2_validity = false;
     SI_info->sib3_validity = false;
     SI_info->sib4_validity = false;
