@@ -271,6 +271,8 @@ void nr_ue_free_prs_config(NR_UE_MAC_INST_t *mac)
   for (int g = 0; g < mac->prs_num_gnbs; g++)
     free(mac->prs_config[g]);
   free(mac->prs_config);
+  mac->prs_config = NULL;
+  mac->prs_num_gnbs = 0;
 }
 
 NR_UE_MAC_INST_t *get_mac_inst(module_id_t module_id)

@@ -21,6 +21,7 @@
 /* IF */
 #include "NR_UE_PHY_INTERFACE/NR_IF_Module.h"
 #include "fapi_nr_ue_interface.h"
+#include "nr_ue_prs_config.h"
 
 /* MAC */
 #include "LAYER2/NR_MAC_COMMON/nr_mac.h"
@@ -739,7 +740,8 @@ typedef struct {
 
 typedef enum {
   NR_SI_INFO,
-  NR_SI_INFO_v1700
+  NR_SI_INFO_v1700,
+  NR_POS_SI_INFO_r16
 } nr_si_info_type;
 
 typedef struct {
@@ -775,9 +777,6 @@ typedef struct {
 } nr_ue_paging_cfg_t;
 
 /*!\brief Top level UE MAC structure */
-#define NR_UE_MAX_PRS_GNBS 12
-#define NR_UE_MAX_PRS_RESOURCES 64
-
 typedef struct {
   uint16_t sequence_id;
   uint8_t comb_offset;
@@ -822,6 +821,9 @@ typedef struct NR_UE_MAC_INST_s {
   NR_UE_DL_BWP_t *current_DL_BWP;
   nr_ue_prs_config_t **prs_config;
   int prs_num_gnbs;
+  nr_prs_config_source_t prs_source;
+  nr_ue_prs_config_t **static_prs_config;
+  int static_prs_num_gnbs;
   NR_UE_UL_BWP_t *current_UL_BWP;
 
   bool harq_ACK_SpatialBundlingPUCCH;
