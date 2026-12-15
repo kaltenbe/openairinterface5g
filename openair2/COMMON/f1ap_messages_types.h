@@ -54,6 +54,7 @@
 #define F1AP_PAGING(mSGpTR)                        (mSGpTR)->ittiMsg.f1ap_paging
 
 #define F1AP_TRP_INFORMATION_REQ(mSGpTR) (mSGpTR)->ittiMsg.f1ap_trp_information_req
+#define F1AP_POS_ASSISTANCE_CONTROL(mSGpTR) (mSGpTR)->ittiMsg.f1ap_pos_assistance_control
 #define F1AP_TRP_INFORMATION_RESP(mSGpTR) (mSGpTR)->ittiMsg.f1ap_trp_information_resp
 #define F1AP_TRP_INFORMATION_FAILURE(mSGpTR) (mSGpTR)->ittiMsg.f1ap_trp_information_failure
 #define F1AP_POSITIONING_INFORMATION_REQ(mSGpTR) (mSGpTR)->ittiMsg.f1ap_positioning_information_req
@@ -1248,6 +1249,15 @@ typedef struct f1ap_ng_ran_cgi_s {
   plmn_id_t plmn;
   uint64_t nr_cellid;
 } f1ap_ng_ran_cgi_t;
+
+typedef struct f1ap_pos_assistance_control_s {
+  uint8_t transaction_id;
+  bool start;
+  bool has_cell;
+  f1ap_ng_ran_cgi_t cell;
+  uint8_t *assistance;
+  size_t assistance_length;
+} f1ap_pos_assistance_control_t;
 
 typedef struct f1ap_prs_resource_s {
   uint8_t prs_resource_id;

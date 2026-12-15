@@ -12,6 +12,8 @@
 
 #include "f1ap_messages_types.h"
 #include "F1AP_F1AP-PDU.h"
+#include "F1AP_ProtocolIE-Field.h"
+#include "F1AP_InitiatingMessage.h"
 #include "F1AP_TimeToWait.h"
 
 #include "f1ap_lib_common.h"
@@ -2730,8 +2732,59 @@ static void test_f1ap_paging(void)
   printf("%s() successful\n", __func__);
 }
 
+static void test_pos_assistance_control(void)
+{
+  uint8_t assistance[] = {0x01, 0x42, 0xfe, 0x00};
+  f1ap_pos_assistance_control_t original = {
+      .transaction_id = 23,
+      .start = true,
+      .has_cell = true,
+      .cell = {.plmn = {.mcc = 208, .mnc = 95, .mnc_digit_length = 2}, .nr_cellid = 0x123456789},
+      .assistance = assistance,
+      .assistance_length = sizeof(assistance),
+  };
+  for (int start = 0; start < 2; ++start) {
+    original.start = start;
+    original.assistance = start ? assistance : NULL;
+    original.assistance_length = start ? sizeof(assistance) : 0;
+    F1AP_F1AP_PDU_t *encoded = encode_pos_assistance_control(&original);
+    AssertFatal(encoded != NULL, "could not encode control\n");
+    F1AP_F1AP_PDU_t *decoded_pdu = f1ap_encode_decode(encoded);
+    f1ap_msg_free(encoded);
+    f1ap_pos_assistance_control_t decoded = {0};
+    AssertFatal(decode_pos_assistance_control(decoded_pdu, &decoded), "could not decode control\n");
+    AssertFatal(eq_pos_assistance_control(&original, &decoded), "control changed during round trip\n");
+    f1ap_pos_assistance_control_t copied = cp_pos_assistance_control(&decoded);
+    AssertFatal(eq_pos_assistance_control(&original, &copied), "control copy differs\n");
+    if (start)
+      AssertFatal(copied.assistance != decoded.assistance, "assistance was not copied\n");
+    free_pos_assistance_control(&decoded);
+    free_pos_assistance_control(&copied);
+    f1ap_msg_free(decoded_pdu);
+  }
+  original.start = true;
+  original.assistance = NULL;
+  original.assistance_length = 0;
+  AssertFatal(!encode_pos_assistance_control(&original), "start without assistance accepted\n");
+  original.assistance = assistance;
+  original.assistance_length = sizeof(assistance);
+  for (int missing = 1; missing <= 2; ++missing) {
+    F1AP_F1AP_PDU_t *pdu = encode_pos_assistance_control(&original);
+    F1AP_PositioningAssistanceInformationControl_t *control =
+        &pdu->choice.initiatingMessage->value.choice.PositioningAssistanceInformationControl;
+    F1AP_PositioningAssistanceInformationControlIEs_t *removed = control->protocolIEs.list.array[missing];
+    asn_sequence_del(&control->protocolIEs.list, missing, 0);
+    f1ap_pos_assistance_control_t decoded = {0};
+    AssertFatal(!decode_pos_assistance_control(pdu, &decoded), "control missing a required field was accepted\n");
+    ASN_STRUCT_FREE(asn_DEF_F1AP_PositioningAssistanceInformationControlIEs, removed);
+    f1ap_msg_free(pdu);
+  }
+}
+
+
 int main()
 {
+  test_pos_assistance_control();
   test_initial_ul_rrc_message_transfer();
   test_dl_rrc_message_transfer();
   test_ul_rrc_message_transfer();

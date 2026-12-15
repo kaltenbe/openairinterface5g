@@ -8,6 +8,7 @@
 #include "f1ap_cu_ue_context_management.h"
 #include "lib/f1ap_rrc_message_transfer.h"
 #include "lib/f1ap_interface_management.h"
+#include "lib/f1ap_positioning.h"
 #include "lib/f1ap_ue_context.h"
 #include "f1ap_cu_paging.h"
 #include "lib/f1ap_paging.h"
@@ -191,6 +192,11 @@ void *F1AP_CU_task(void *arg)
 
       case F1AP_TRP_INFORMATION_REQ:
         CU_send_TRP_INFORMATION_REQUEST(assoc_id, &F1AP_TRP_INFORMATION_REQ(received_msg));
+        break;
+
+      case F1AP_POS_ASSISTANCE_CONTROL:
+        CU_send_POS_ASSISTANCE_CONTROL(assoc_id, &F1AP_POS_ASSISTANCE_CONTROL(received_msg));
+        free_pos_assistance_control(&F1AP_POS_ASSISTANCE_CONTROL(received_msg));
         break;
 
       case F1AP_POSITIONING_INFORMATION_REQ:

@@ -4,6 +4,8 @@
 
 #include "f1ap_positioning.h"
 
+#include <limits.h>
+
 #include "f1ap_lib_common.h"
 #include "f1ap_lib_includes.h"
 #include "f1ap_messages_types.h"
@@ -6573,4 +6575,146 @@ void free_positioning_measurement_update(f1ap_positioning_measurement_update_t *
     free_srs_carrier_list(srs_carrier_list);
     free(msg->srs_configuration);
   }
+}
+
+F1AP_F1AP_PDU_t *encode_pos_assistance_control(const f1ap_pos_assistance_control_t *msg)
+{
+  if ((msg->start && (!msg->assistance || !msg->assistance_length)) ||
+      (msg->assistance_length && !msg->assistance) || msg->assistance_length > INT_MAX)
+    return NULL;
+
+  F1AP_F1AP_PDU_t *pdu = calloc_or_fail(1, sizeof(*pdu));
+  pdu->present = F1AP_F1AP_PDU_PR_initiatingMessage;
+  asn1cCalloc(pdu->choice.initiatingMessage, init);
+  init->procedureCode = F1AP_ProcedureCode_id_PositioningAssistanceInformationControl;
+  init->criticality = F1AP_Criticality_ignore;
+  init->value.present = F1AP_InitiatingMessage__value_PR_PositioningAssistanceInformationControl;
+  F1AP_PositioningAssistanceInformationControl_t *out = &init->value.choice.PositioningAssistanceInformationControl;
+  asn1cSequenceAdd(out->protocolIEs.list, F1AP_PositioningAssistanceInformationControlIEs_t, tid);
+  tid->id = F1AP_ProtocolIE_ID_id_TransactionID;
+  tid->criticality = F1AP_Criticality_reject;
+  tid->value.present = F1AP_PositioningAssistanceInformationControlIEs__value_PR_TransactionID;
+  tid->value.choice.TransactionID = msg->transaction_id;
+  asn1cSequenceAdd(out->protocolIEs.list, F1AP_PositioningAssistanceInformationControlIEs_t, broadcast);
+  broadcast->id = F1AP_ProtocolIE_ID_id_PosBroadcast;
+  broadcast->criticality = F1AP_Criticality_reject;
+  broadcast->value.present = F1AP_PositioningAssistanceInformationControlIEs__value_PR_PosBroadcast;
+  broadcast->value.choice.PosBroadcast = msg->start ? F1AP_PosBroadcast_start : F1AP_PosBroadcast_stop;
+  if (msg->assistance_length) {
+    asn1cSequenceAdd(out->protocolIEs.list, F1AP_PositioningAssistanceInformationControlIEs_t, assistance);
+    assistance->id = F1AP_ProtocolIE_ID_id_PosAssistance_Information;
+    assistance->criticality = F1AP_Criticality_reject;
+    assistance->value.present = F1AP_PositioningAssistanceInformationControlIEs__value_PR_PosAssistance_Information;
+    OCTET_STRING_fromBuf(&assistance->value.choice.PosAssistance_Information,
+                         (const char *)msg->assistance, msg->assistance_length);
+  }
+  if (msg->has_cell) {
+    asn1cSequenceAdd(out->protocolIEs.list, F1AP_PositioningAssistanceInformationControlIEs_t, cells);
+    cells->id = F1AP_ProtocolIE_ID_id_PositioningBroadcastCells;
+    cells->criticality = F1AP_Criticality_reject;
+    cells->value.present = F1AP_PositioningAssistanceInformationControlIEs__value_PR_PositioningBroadcastCells;
+    asn1cSequenceAdd(cells->value.choice.PositioningBroadcastCells.list, F1AP_NRCGI_t, cell);
+    MCC_MNC_TO_PLMNID(msg->cell.plmn.mcc, msg->cell.plmn.mnc, msg->cell.plmn.mnc_digit_length, &cell->pLMN_Identity);
+    NR_CELL_ID_TO_BIT_STRING(msg->cell.nr_cellid, &cell->nRCellIdentity);
+  }
+  return pdu;
+}
+
+bool decode_pos_assistance_control(const F1AP_F1AP_PDU_t *pdu, f1ap_pos_assistance_control_t *out)
+{
+  if (!out)
+    return false;
+  memset(out, 0, sizeof(*out));
+  if (!pdu || pdu->present != F1AP_F1AP_PDU_PR_initiatingMessage || !pdu->choice.initiatingMessage ||
+      pdu->choice.initiatingMessage->procedureCode != F1AP_ProcedureCode_id_PositioningAssistanceInformationControl ||
+      pdu->choice.initiatingMessage->value.present != F1AP_InitiatingMessage__value_PR_PositioningAssistanceInformationControl)
+    return false;
+  const F1AP_PositioningAssistanceInformationControl_t *in =
+      &pdu->choice.initiatingMessage->value.choice.PositioningAssistanceInformationControl;
+  bool has_tid = false, has_broadcast = false, has_assistance = false;
+  if (in->protocolIEs.list.count < 0 || (in->protocolIEs.list.count && !in->protocolIEs.list.array))
+    goto fail;
+  for (int i = 0; i < in->protocolIEs.list.count; ++i) {
+    const F1AP_PositioningAssistanceInformationControlIEs_t *ie = in->protocolIEs.list.array[i];
+    if (!ie)
+      goto fail;
+    switch (ie->id) {
+      case F1AP_ProtocolIE_ID_id_TransactionID:
+        if (has_tid || ie->value.present != F1AP_PositioningAssistanceInformationControlIEs__value_PR_TransactionID ||
+            ie->value.choice.TransactionID < 0 || ie->value.choice.TransactionID > 255)
+          goto fail;
+        has_tid = true;
+        out->transaction_id = ie->value.choice.TransactionID;
+        break;
+      case F1AP_ProtocolIE_ID_id_PosBroadcast:
+        if (has_broadcast || ie->value.present != F1AP_PositioningAssistanceInformationControlIEs__value_PR_PosBroadcast ||
+            (ie->value.choice.PosBroadcast != F1AP_PosBroadcast_start && ie->value.choice.PosBroadcast != F1AP_PosBroadcast_stop))
+          goto fail;
+        has_broadcast = true;
+        out->start = ie->value.choice.PosBroadcast == F1AP_PosBroadcast_start;
+        break;
+      case F1AP_ProtocolIE_ID_id_PosAssistance_Information: {
+        if (has_assistance ||
+            ie->value.present != F1AP_PositioningAssistanceInformationControlIEs__value_PR_PosAssistance_Information)
+          goto fail;
+        has_assistance = true;
+        const OCTET_STRING_t *s = &ie->value.choice.PosAssistance_Information;
+        if (!s->buf || !s->size)
+          goto fail;
+        out->assistance = malloc_or_fail(s->size);
+        memcpy(out->assistance, s->buf, s->size);
+        out->assistance_length = s->size;
+        break;
+      }
+      case F1AP_ProtocolIE_ID_id_PositioningBroadcastCells: {
+        if (out->has_cell || !ie->value.choice.PositioningBroadcastCells.list.array ||
+            ie->value.present != F1AP_PositioningAssistanceInformationControlIEs__value_PR_PositioningBroadcastCells ||
+            ie->value.choice.PositioningBroadcastCells.list.count != 1)
+          goto fail;
+        const F1AP_NRCGI_t *cell = ie->value.choice.PositioningBroadcastCells.list.array[0];
+        if (!cell || !cell->pLMN_Identity.buf || cell->pLMN_Identity.size != 3 || !cell->nRCellIdentity.buf ||
+            cell->nRCellIdentity.size != 5 || cell->nRCellIdentity.bits_unused != 4 || (cell->nRCellIdentity.buf[4] & 15))
+          goto fail;
+        out->has_cell = true;
+        PLMNID_TO_MCC_MNC(&cell->pLMN_Identity, out->cell.plmn.mcc, out->cell.plmn.mnc, out->cell.plmn.mnc_digit_length);
+        BIT_STRING_TO_NR_CELL_IDENTITY(&cell->nRCellIdentity, out->cell.nr_cellid);
+        break;
+      }
+      default:
+        goto fail;
+    }
+  }
+  if (!has_tid || !has_broadcast || (out->start && !has_assistance))
+    goto fail;
+  return true;
+fail:
+  free_pos_assistance_control(out);
+  return false;
+}
+
+f1ap_pos_assistance_control_t cp_pos_assistance_control(const f1ap_pos_assistance_control_t *orig)
+{
+  f1ap_pos_assistance_control_t copy = *orig;
+  copy.assistance = NULL;
+  if (orig->assistance_length) {
+    copy.assistance = malloc_or_fail(orig->assistance_length);
+    memcpy(copy.assistance, orig->assistance, orig->assistance_length);
+  }
+  return copy;
+}
+
+bool eq_pos_assistance_control(const f1ap_pos_assistance_control_t *a, const f1ap_pos_assistance_control_t *b)
+{
+  return a->transaction_id == b->transaction_id && a->start == b->start && a->has_cell == b->has_cell &&
+         (!a->has_cell || (a->cell.nr_cellid == b->cell.nr_cellid && a->cell.plmn.mcc == b->cell.plmn.mcc &&
+                          a->cell.plmn.mnc == b->cell.plmn.mnc &&
+                          a->cell.plmn.mnc_digit_length == b->cell.plmn.mnc_digit_length)) &&
+         a->assistance_length == b->assistance_length &&
+         (!a->assistance_length || !memcmp(a->assistance, b->assistance, a->assistance_length));
+}
+
+void free_pos_assistance_control(f1ap_pos_assistance_control_t *msg)
+{
+  free(msg->assistance);
+  memset(msg, 0, sizeof(*msg));
 }

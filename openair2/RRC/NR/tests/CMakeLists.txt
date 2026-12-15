@@ -22,3 +22,11 @@ target_link_libraries(rrc_cell_management_test PRIVATE
   asn1_lte_rrc_hdrs
 )
 target_compile_definitions(rrc_cell_management_test PRIVATE ENABLE_TESTS)
+
+add_executable(test_pos_assistance_transport test_pos_assistance_transport.c)
+target_include_directories(test_pos_assistance_transport PRIVATE ${OPENAIR2_DIR}/F1AP)
+target_compile_options(test_pos_assistance_transport PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(test_pos_assistance_transport PRIVATE -Wl,--gc-sections,--no-export-dynamic)
+target_link_libraries(test_pos_assistance_transport PRIVATE f1ap_lib asn1_f1ap asn1_nr_rrc_hdrs asn1_lte_rrc_hdrs minimal_lib)
+add_dependencies(tests test_pos_assistance_transport)
+add_test(NAME test_pos_assistance_transport COMMAND test_pos_assistance_transport)

@@ -468,6 +468,7 @@ typedef struct nr_mac_rrc_dl_if_s {
   dl_rrc_message_transfer_func_t dl_rrc_message_transfer;
   f1_paging_transfer_func_t paging_transfer;
   trp_information_request_func_t trp_information_request;
+  pos_assistance_control_func_t pos_assistance_control;
   positioning_information_request_func_t positioning_information_request;
   positioning_activation_request_func_t positioning_activation_request;
   positioning_measurement_request_func_t positioning_measurement_request;
