@@ -19,12 +19,14 @@
 #include "NR_MIB.h"
 #include "nr_mac_gNB.h"
 #include "NR_BCCH-BCH-Message.h"
+#include "openair2/RRC/NR/rrc_possib.h"
 #include "NR_ServingCellConfigCommon.h"
 #include "NR_MIB.h"
 #include "SCHED_NR/phy_frame_config_nr.h"
 #include "T.h"
 #include "asn_internal.h"
 #include "assertions.h"
+#include "constraints.h"
 #include "common/ran_context.h"
 #include "common/utils/T/T.h"
 #include "common/utils/nr/nr_common.h"
@@ -35,10 +37,12 @@
 #include "nfapi_interface.h"
 #include "nfapi_nr_interface.h"
 #include "nfapi_nr_interface_scf.h"
+#include "oai_asn1.h"
 #include "utils.h"
 #ifdef E3_AGENT
 #include "openair2/E3AP/ran_func_spectrum_extern.h"
 #endif /* E3_AGENT */
+#include "uper_encoder.h"
 
 c16_t convert_precoder_weight(double complex c_in)
 {
@@ -1179,6 +1183,69 @@ void nr_mac_cell_config_scc(nr_cell_sched_t *cell, NR_ServingCellConfigCommon_t 
 #endif /* E3_AGENT */
 }
 
+static bool configure_pos_sib_schedule(nr_cell_sched_t *cell, int count, const nr_mac_pos_si_t entries[count])
+{
+  NR_COMMON_channels_t *cc = &cell->common_channels;
+  NR_SIB1_t *sib1 = cc->sib1->message.choice.c1->choice.systemInformationBlockType1;
+  nr_rrc_pos_si_schedule_t schedule[NR_MAX_POS_SI];
+  const int slots_per_frame = cell->frame_structure.numb_slots_frame;
+  const int window_slots = 5 << sib1->si_SchedulingInfo->si_WindowLength;
+  const int ordinary_count = sib1->si_SchedulingInfo->schedulingInfoList.list.count;
+  for (int i = 0; i < count; i++) {
+    schedule[i] = entries[i].schedule;
+    if (slots_per_frame && (ordinary_count + i + 1) * window_slots > schedule[i].period_frames * slots_per_frame)
+      return false;
+  }
+
+  NR_SIB1_v1610_IEs_t *extension = sib1->nonCriticalExtension;
+  NR_PosSI_SchedulingInfo_r16_t *old_schedule = extension ? extension->posSI_SchedulingInfo_r16 : NULL;
+  if (extension)
+    extension->posSI_SchedulingInfo_r16 = NULL;
+  if (!nr_rrc_set_possib_schedule(sib1, count, schedule)) {
+    if (extension)
+      extension->posSI_SchedulingInfo_r16 = old_schedule;
+    return false;
+  }
+
+  uint8_t buffer[sizeof(cc->sib1_bcch_pdu)] = {0};
+  asn_enc_rval_t encoded = uper_encode_to_buffer(&asn_DEF_NR_BCCH_DL_SCH_Message, NULL, cc->sib1, buffer, sizeof(buffer));
+  if (encoded.encoded <= 0 || encoded.encoded > sizeof(buffer) * 8) {
+    nr_rrc_remove_possib_schedule(sib1);
+    if (extension)
+      extension->posSI_SchedulingInfo_r16 = old_schedule;
+    else
+      asn1cFreeStruc(asn_DEF_NR_SIB1_v1610_IEs, sib1->nonCriticalExtension);
+    return false;
+  }
+  ASN_STRUCT_FREE(asn_DEF_NR_PosSI_SchedulingInfo_r16, old_schedule);
+  cc->sib1_bcch_length = (encoded.encoded + 7) / 8;
+  memcpy(cc->sib1_bcch_pdu, buffer, cc->sib1_bcch_length);
+  for (int i = 0; i < count; i++)
+    LOG_I(NR_MAC,
+          "Activated PosSI entry %d (6-1: %s, 6-2: %s) with rf%u periodicity\n",
+          i + 1,
+          (schedule[i].types & NR_POS_SIB_6_1) ? "yes" : "no",
+          (schedule[i].types & NR_POS_SIB_6_2) ? "yes" : "no",
+          schedule[i].period_frames);
+  return true;
+}
+
+static bool has_ordinary_si(int num_cu_sib, const f1ap_sib_msg_t cu_sib[num_cu_sib], seq_arr_t *du_sibs)
+{
+  for (int i = 0; i < num_cu_sib; i++) {
+    if (cu_sib[i].SI_type >= NR_SIB_2 && cu_sib[i].SI_type <= NR_SIB_14)
+      return true;
+  }
+
+  if (du_sibs) {
+    FOR_EACH_SEQ_ARR (nr_SIBs_t *, sib, du_sibs) {
+      if (sib->SIB_type >= NR_SIB_2 && sib->SIB_type <= NR_SIB_14)
+        return true;
+    }
+  }
+  return false;
+}
+
 bool nr_mac_configure_other_sib(nr_cell_sched_t *cell, int num_cu_sib, const f1ap_sib_msg_t cu_sib[num_cu_sib])
 {
   NR_COMMON_channels_t *cc = &cell->common_channels;
@@ -1186,6 +1253,11 @@ bool nr_mac_configure_other_sib(nr_cell_sched_t *cell, int num_cu_sib, const f1a
   int num_du_sib = 0;
   if (du_SIBs)
     num_du_sib = du_SIBs->size;
+  if (cc->pos_si_count && !has_ordinary_si(num_cu_sib, cu_sib, du_SIBs)) {
+    LOG_E(NR_MAC, "PosSIB requires an ordinary SI schedule; configure a SIB2-SIB14\n");
+    if (!nr_mac_stop_pos_sib(cell))
+      return false;
+  }
   if (num_cu_sib + num_du_sib == 0)
     return false; /* no updates */
 
@@ -1268,8 +1340,15 @@ bool nr_mac_configure_other_sib(nr_cell_sched_t *cell, int num_cu_sib, const f1a
   }
 
   update_SIB1_NR_SI(cc->sib1, num_cu_sib + num_du_sib, config_sibs);
-  cc->sib1_bcch_length = encode_SIB_NR(cc->sib1, cc->sib1_bcch_pdu, sizeof(cc->sib1_bcch_pdu));
-  AssertFatal(cc->sib1_bcch_length > 0, "could not encode SIB1\n");
+  // Ordinary SI establishes the window used by PosSI. Its update is independent of PosSI activation.
+  NR_SIB1_t *sib1 = cc->sib1->message.choice.c1->choice.systemInformationBlockType1;
+  cc->pos_sib_active = cc->pos_si_count > 0 && sib1->si_SchedulingInfo
+                       && configure_pos_sib_schedule(cell, cc->pos_si_count, cc->pos_si);
+  if (!cc->pos_sib_active) {
+    nr_rrc_remove_possib_schedule(sib1);
+    cc->sib1_bcch_length = encode_SIB_NR(cc->sib1, cc->sib1_bcch_pdu, sizeof(cc->sib1_bcch_pdu));
+    AssertFatal(cc->sib1_bcch_length > 0, "could not encode SIB1\n");
+  }
 
   // generate otherSIB payloads
   cc->other_sib_bcch_length[0] = encode_sysinfo_ie(sysInfo, cc->other_sib_bcch_pdu[0], sizeof(cc->other_sib_bcch_pdu[0]));
@@ -1277,6 +1356,66 @@ bool nr_mac_configure_other_sib(nr_cell_sched_t *cell, int num_cu_sib, const f1a
 
   ASN_STRUCT_FREE(asn_DEF_NR_SystemInformation_IEs, sysInfo);
   ASN_STRUCT_FREE(asn_DEF_NR_SystemInformation_IEs, sysInfov17);
+  return true;
+}
+
+bool nr_mac_configure_pos_sib(nr_cell_sched_t *cell,
+                              int count,
+                              const NR_BCCH_DL_SCH_Message_t *const messages[count],
+                              const nr_rrc_pos_si_schedule_t schedule[count])
+{
+  if (!cell || count < 1 || count > NR_MAX_POS_SI)
+    return false;
+
+  nr_mac_pos_si_t entries[NR_MAX_POS_SI] = {0};
+  unsigned seen = 0;
+  for (int i = 0; i < count; i++) {
+    const unsigned types = schedule[i].types;
+    if (!messages[i] || !types || (types & ~(NR_POS_SIB_6_1 | NR_POS_SIB_6_2)) || (seen & types)
+        || !nr_rrc_possib_periodicity_supported(schedule[i].period_frames))
+      return false;
+    seen |= types;
+    entries[i].schedule = schedule[i];
+    char error[256];
+    size_t error_length = sizeof(error);
+    if (asn_check_constraints(&asn_DEF_NR_BCCH_DL_SCH_Message, messages[i], error, &error_length) != 0)
+      return false;
+    asn_enc_rval_t encoded = uper_encode_to_buffer(&asn_DEF_NR_BCCH_DL_SCH_Message, NULL, messages[i],
+                                                   entries[i].pdu, sizeof(entries[i].pdu));
+    if (encoded.encoded <= 0 || encoded.encoded > sizeof(entries[i].pdu) * 8)
+      return false;
+    entries[i].length = (encoded.encoded + 7) / 8;
+  }
+
+  NR_COMMON_channels_t *cc = &cell->common_channels;
+  NR_SIB1_t *sib1 = cc->sib1 ? cc->sib1->message.choice.c1->choice.systemInformationBlockType1 : NULL;
+  const bool can_activate = sib1 && sib1->si_SchedulingInfo;
+  if (can_activate && !configure_pos_sib_schedule(cell, count, entries))
+    return false;
+
+  memcpy(cc->pos_si, entries, sizeof(entries));
+  cc->pos_si_count = count;
+  cc->pos_sib_active = can_activate;
+  if (!can_activate)
+    LOG_I(NR_MAC, "Stored %d PosSI entries pending SIB1 SI scheduling configuration\n", count);
+  return true;
+}
+
+bool nr_mac_stop_pos_sib(nr_cell_sched_t *cell)
+{
+  if (!cell)
+    return false;
+  NR_COMMON_channels_t *cc = &cell->common_channels;
+  NR_SIB1_t *sib1 = cc->sib1 ? cc->sib1->message.choice.c1->choice.systemInformationBlockType1 : NULL;
+  if (sib1) {
+    nr_rrc_remove_possib_schedule(sib1);
+    uint8_t buffer[NR_MAX_SIB_LENGTH / 8] = {0};
+    const int length = encode_SIB_NR(cc->sib1, buffer, sizeof(buffer));
+    memcpy(cc->sib1_bcch_pdu, buffer, length);
+    cc->sib1_bcch_length = length;
+  }
+  cc->pos_sib_active = false;
+  cc->pos_si_count = 0;
   return true;
 }
 
@@ -1485,8 +1624,9 @@ void prepare_du_configuration_update(gNB_MAC_INST *mac,
   if (mib && sib1) {
     update.num_cells_to_modify = 1;
     update.cell_to_modify = calloc_or_fail(1, sizeof(*update.cell_to_modify));
+    update.cell_to_modify[0].old_plmn = info->plmn;
     update.cell_to_modify[0].old_nr_cellid = info->nr_cellid;
-    update.cell_to_modify[0].info = *info;
+    update.cell_to_modify[0].info = copy_f1ap_served_cell_info(info);
     update.cell_to_modify[0].sys_info = get_sys_info(mib, sib1, NULL);
   }
   mac->mac_rrc.gnb_du_configuration_update(&update);

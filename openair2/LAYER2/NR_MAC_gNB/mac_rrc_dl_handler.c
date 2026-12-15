@@ -27,6 +27,8 @@
 #include "uper_decoder.h"
 #include "uper_encoder.h"
 #include "openair3/NRPPA/nrppa_gNB_config.h"
+#include "openair3/NRPPA/nrppa_pos_assistance.h"
+#include "openair2/RRC/NR/rrc_possib.h"
 #include "openair2/F1AP/lib/f1ap_positioning.h"
 #include "openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h"
 
@@ -1443,6 +1445,69 @@ static void create_trp_info_item(const f1ap_trp_information_req_t *req,
         break;
     }
   }
+}
+
+void pos_assistance_lost_connection(void)
+{
+  if (!RC.nrmac || !RC.nrmac[0])
+    return;
+  gNB_MAC_INST *mac = RC.nrmac[0];
+  NR_SCHED_LOCK(&mac->sched_lock);
+  FOR_EACH_SEQ_ARR(nr_cell_sched_t *, cell, &mac->cells) {
+    if (!nr_mac_stop_pos_sib(cell))
+      LOG_E(NR_MAC, "Cannot remove stale positioning assistance for cell %lu\n", cell->nr_cellid);
+  }
+  NR_SCHED_UNLOCK(&mac->sched_lock);
+}
+
+void pos_assistance_control(const f1ap_pos_assistance_control_t *control)
+{
+  if (!control || !control->has_cell) {
+    LOG_E(NR_MAC, "Positioning assistance control requires one addressed cell\n");
+    return;
+  }
+  gNB_MAC_INST *mac = RC.nrmac[0];
+  if (!mac)
+    return;
+  NR_BCCH_DL_SCH_Message_t *messages[NR_MAX_POS_SI] = {0};
+  nr_rrc_pos_si_schedule_t schedule[NR_MAX_POS_SI];
+  nrppa_pos_assistance_t assistance = {0};
+  bool valid = true;
+  if (control->start) {
+    valid = nrppa_decode_pos_assistance(control->assistance, control->assistance_length, &assistance);
+    for (int i = 0; valid && i < assistance.count; i++) {
+      const nrppa_pos_si_t *si = &assistance.si[i];
+      const nrppa_pos_sib_segment_t *prs = &si->sib[NRPPA_POS_SIB_6_1];
+      const nrppa_pos_sib_segment_t *location = &si->sib[NRPPA_POS_SIB_6_2];
+      const nr_rrc_pos_sib_segment_t prs_segment = {.data = prs->data, .len = prs->len};
+      const nr_rrc_pos_sib_segment_t location_segment = {.data = location->data, .len = location->len};
+      messages[i] = create_rrc_pos_si(prs->len ? &prs_segment : NULL, location->len ? &location_segment : NULL);
+      schedule[i] = (nr_rrc_pos_si_schedule_t){.period_frames = si->period_frames,
+          .types = (prs->len ? NR_POS_SIB_6_1 : 0) | (location->len ? NR_POS_SIB_6_2 : 0)};
+      valid = messages[i] != NULL;
+    }
+  }
+  if (valid) {
+    const NR_BCCH_DL_SCH_Message_t *encoded[NR_MAX_POS_SI] = {messages[0], messages[1]};
+    NR_SCHED_LOCK(&mac->sched_lock);
+    nr_cell_sched_t *cell = nr_mac_get_cell_by_cgi(mac, control->cell.plmn, control->cell.nr_cellid);
+    bool ok = cell && (control->start ? nr_mac_configure_pos_sib(cell, assistance.count, encoded, schedule)
+                                     : nr_mac_stop_pos_sib(cell));
+    if (ok && cell->common_channels.sib1 && mac->f1_config.setup_req) {
+      f1ap_served_cell_info_t *info =
+          get_f1ap_cell_info_by_cgi(mac->f1_config.setup_req, control->cell.plmn, control->cell.nr_cellid);
+      if (info)
+        prepare_du_configuration_update(mac, info, cell->common_channels.mib, cell->common_channels.sib1);
+    }
+    NR_SCHED_UNLOCK(&mac->sched_lock);
+    if (!ok)
+      LOG_E(NR_MAC, "Cannot %s positioning assistance for cell %lu\n", control->start ? "start" : "stop", control->cell.nr_cellid);
+  } else {
+    LOG_E(NR_MAC, "Unsupported or invalid positioning assistance information\n");
+  }
+  for (int i = 0; i < assistance.count; i++)
+    ASN_STRUCT_FREE(asn_DEF_NR_BCCH_DL_SCH_Message, messages[i]);
+  nrppa_free_pos_assistance(&assistance);
 }
 
 void trp_information_request(const f1ap_trp_information_req_t *req)

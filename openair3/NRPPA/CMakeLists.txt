@@ -3,6 +3,7 @@
 add_subdirectory(MESSAGES)
 
 add_library(nrppa
+  nrppa_pos_assistance.c
   nrppa_common.c
   nrppa_gNB.c
   nrppa_gNB_config.c
@@ -16,3 +17,10 @@ add_library(nrppa
 
 target_link_libraries(nrppa PUBLIC asn1_nrppa)
 target_link_libraries(nrppa PRIVATE asn1_lte_rrc_hdrs asn1_nr_rrc_hdrs log_headers)
+
+if(ENABLE_TESTS)
+  add_executable(test_nrppa_pos_assistance tests/test_nrppa_pos_assistance.c)
+  target_link_libraries(test_nrppa_pos_assistance PRIVATE nrppa)
+  add_dependencies(tests test_nrppa_pos_assistance)
+  add_test(NAME test_nrppa_pos_assistance COMMAND test_nrppa_pos_assistance)
+endif()

@@ -23,6 +23,11 @@ target_link_libraries(rrc_cell_management_test PRIVATE
 )
 target_compile_definitions(rrc_cell_management_test PRIVATE ENABLE_TESTS)
 
+add_executable(test_rrc_possib test_rrc_possib.c)
+target_link_libraries(test_rrc_possib PRIVATE nr_rrc_possib minimal_lib)
+add_dependencies(tests test_rrc_possib)
+add_test(NAME test_rrc_possib COMMAND test_rrc_possib)
+
 add_executable(test_pos_assistance_transport test_pos_assistance_transport.c)
 target_include_directories(test_pos_assistance_transport PRIVATE ${OPENAIR2_DIR}/F1AP)
 target_compile_options(test_pos_assistance_transport PRIVATE -ffunction-sections -fdata-sections)

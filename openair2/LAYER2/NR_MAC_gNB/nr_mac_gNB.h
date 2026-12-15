@@ -49,6 +49,7 @@
 #include "NR_CellGroupConfig.h"
 #include "NR_BCCH-DL-SCH-Message.h"
 #include "nr_radio_config.h"
+#include "openair2/RRC/NR/rrc_possib.h"
 
 /* PHY */
 #include "time_meas.h"
@@ -70,7 +71,14 @@
 #define NR_NB_RA_PROC_MAX 16 // set to 16 for multiple CFRA at the same time
 #define MAX_NUM_OF_SSB 64
 #define MAX_NUM_NR_PRACH_PREAMBLES 64
+
 #define NR_MAX_SIB_LENGTH 2976 // 3GPP TS 38.331 section 5.2.1
+
+typedef struct {
+  nr_rrc_pos_si_schedule_t schedule;
+  uint8_t pdu[NR_MAX_SIB_LENGTH / 8];
+  int length;
+} nr_mac_pos_si_t;
 
 uint8_t nr_get_rv(int rel_round);
 
@@ -347,6 +355,10 @@ typedef struct {
   /// used for otherSIB data
   uint8_t other_sib_bcch_pdu[2][NR_MAX_SIB_LENGTH / 8];
   int other_sib_bcch_length[2];
+  /// PosSI message carried on BCCH-DL-SCH
+  nr_mac_pos_si_t pos_si[NR_MAX_POS_SI];
+  int pos_si_count;
+  bool pos_sib_active;
   /// VRB map for common channels
   uint16_t vrb_map[MAX_NUM_BEAM_PERIODS][275];
   /// VRB map for common channels and PUSCH, dynamically allocated because

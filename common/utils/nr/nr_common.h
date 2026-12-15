@@ -15,7 +15,9 @@
 #include "common/utils/utils.h"
 #include "common/utils/ds/byte_array.h"
 
-#define MAX_SI_GROUPS 3
+#define MAX_ORDINARY_SI_GROUPS 3
+#define NR_MAX_POS_SI 2
+#define MAX_SI_GROUPS (MAX_ORDINARY_SI_GROUPS + NR_MAX_POS_SI)
 #define NR_MAX_PDSCH_TBS 3824
 #define MAX_NUM_BEAM_PERIODS 4
 // OAI limit on digital beam table beam IDs (FAPI allows 0..32767): bounds L1's beam ID lookup table
