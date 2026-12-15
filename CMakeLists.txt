@@ -1353,7 +1353,7 @@ add_library(L2_NR
 if(E3_AGENT)
   target_compile_definitions(L2_NR PRIVATE E3_AGENT)
 endif()
-target_link_libraries(L2_NR PRIVATE ds alg)
+target_link_libraries(L2_NR PRIVATE ds alg nr_rrc_possib)
 target_link_libraries(L2_NR PRIVATE f1ap f1ap_lib)
 target_link_libraries(L2_NR PRIVATE nfapi_nr_user_lib)
 target_link_libraries(L2_NR PRIVATE nrppa)
