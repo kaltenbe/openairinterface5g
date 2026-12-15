@@ -5,6 +5,10 @@
 #ifndef NRPPA_MESSAGES_TYPES_H_
 #define NRPPA_MESSAGES_TYPES_H_
 
+#include "openair3/NRPPA/nrppa_assistance_control.h"
+
+#define NRPPA_ASSISTANCE_CONTROL(mSGpTR) (mSGpTR)->ittiMsg.nrppa_assistance_control
+
 // Defines to access message fields.
 
 #define NRPPA_TRP_INFORMATION_REQ(mSGpTR) (mSGpTR)->ittiMsg.nrppa_trp_information_req

@@ -35,3 +35,10 @@ target_link_options(test_pos_assistance_transport PRIVATE -Wl,--gc-sections,--no
 target_link_libraries(test_pos_assistance_transport PRIVATE f1ap_lib asn1_f1ap asn1_nr_rrc_hdrs asn1_lte_rrc_hdrs minimal_lib)
 add_dependencies(tests test_pos_assistance_transport)
 add_test(NAME test_pos_assistance_transport COMMAND test_pos_assistance_transport)
+
+add_executable(test_assistance_routing test_assistance_routing.c ../rrc_gNB_NRPPA.c ${OPENAIR2_DIR}/F1AP/f1ap_common.c)
+target_compile_options(test_assistance_routing PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(test_assistance_routing PRIVATE -Wl,--gc-sections,--no-export-dynamic)
+target_link_libraries(test_assistance_routing PRIVATE asn1_nr_rrc asn1_nrppa f1ap_lib asn1_f1ap asn1_lte_rrc_hdrs minimal_lib ds)
+add_dependencies(tests test_assistance_routing)
+add_test(NAME test_assistance_routing COMMAND test_assistance_routing)

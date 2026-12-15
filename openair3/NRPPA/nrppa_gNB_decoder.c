@@ -13,6 +13,8 @@ static int nrppa_gNB_decode_initiating_message(NRPPA_NRPPA_PDU_t *pdu)
   DevAssert(pdu != NULL);
 
   switch (pdu->choice.initiatingMessage->procedureCode) {
+    case NRPPA_ProcedureCode_id_assistanceInformationControl:
+      break;
     case NRPPA_ProcedureCode_id_tRPInformationExchange: // TRPInformationRequest
       res = asn_encode_to_new_buffer(NULL, ATS_CANONICAL_XER, &asn_DEF_NRPPA_NRPPA_PDU, pdu);
       LOG_I(NRPPA, "TRP Information Request initiating message\n");
@@ -34,7 +36,7 @@ static int nrppa_gNB_decode_initiating_message(NRPPA_NRPPA_PDU_t *pdu)
       free(res.buffer);
       break;
     default:
-      AssertFatal(false, "Unknown procedure ID (%d) for initiating message\n", (int)pdu->choice.initiatingMessage->procedureCode);
+      LOG_E(NRPPA, "Unknown procedure ID (%d) for initiating message\n", (int)pdu->choice.initiatingMessage->procedureCode);
       return -1;
   }
   return 0;
@@ -53,9 +55,7 @@ static int nrppa_gNB_decode_successful_outcome(NRPPA_NRPPA_PDU_t *pdu)
       break;
 
     default:
-      AssertFatal(false,
-                  "Unknown procedure ID (%d) for successfull outcome message\n",
-                  (int)pdu->choice.initiatingMessage->procedureCode);
+      LOG_E(NRPPA, "Unknown procedure ID (%ld) for successful outcome\n", pdu->choice.successfulOutcome->procedureCode);
       return -1;
   }
   return 0;
@@ -74,9 +74,7 @@ static int nrppa_gNB_decode_unsuccessful_outcome(NRPPA_NRPPA_PDU_t *pdu)
       break;
 
     default:
-      AssertFatal(false,
-                  "Unknown procedure ID (%d) for unsuccessfull outcome message\n",
-                  (int)pdu->choice.initiatingMessage->procedureCode);
+      LOG_E(NRPPA, "Unknown procedure ID (%ld) for unsuccessful outcome\n", pdu->choice.unsuccessfulOutcome->procedureCode);
       return -1;
   }
   return 0;
@@ -88,8 +86,8 @@ int nrppa_gNB_decode_pdu(NRPPA_NRPPA_PDU_t *pdu, const uint8_t *const buffer, co
   DevAssert(pdu != NULL);
   DevAssert(buffer != NULL);
   asn_codec_ctx_t st = {.max_stack_size = 100 * 1000}; // if we enable asn1c debug the stack size become large
-  dec_ret = aper_decode(&st, &asn_DEF_NRPPA_NRPPA_PDU, (void **)&pdu, buffer, length, 0, 0);
-  if (dec_ret.code != RC_OK) {
+  dec_ret = aper_decode_complete(&st, &asn_DEF_NRPPA_NRPPA_PDU, (void **)&pdu, buffer, length);
+  if (dec_ret.code != RC_OK || dec_ret.consumed != length) {
     LOG_E(NRPPA, "Failed to decode pdu\n");
     return -1;
   }
