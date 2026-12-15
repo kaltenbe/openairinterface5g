@@ -27,10 +27,26 @@
 
   <testCase>
     <class>Deploy_Object</class>
-    <desc>Deploy OAI 5G gNB+UE RF sim SA</desc>
+    <desc>Deploy OAI 5G gNB</desc>
     <node>localhost</node>
     <yaml_path>ci-scripts/yaml_files/5g_vrtsim_ul_tdoa_positioning</yaml_path>
-    <services>oai-gnb oai-nr-ue</services>
+    <services>oai-gnb</services>
+  </testCase>
+
+  <testCase>
+    <class>Custom_Script</class>
+    <desc>Retrieve TRPs and activate positioning assistance before UE system information acquisition</desc>
+    <node>localhost</node>
+    <script>scripts/run-nrppa-validation.sh</script>
+    <options>assistance ./yaml_files/5g_vrtsim_ul_tdoa_positioning/validate_nrppa.py ./yaml_files/5g_vrtsim_ul_tdoa_positioning/InputData.json</options>
+  </testCase>
+
+  <testCase>
+    <class>Deploy_Object</class>
+    <desc>Deploy OAI 5G UE</desc>
+    <node>localhost</node>
+    <yaml_path>ci-scripts/yaml_files/5g_vrtsim_ul_tdoa_positioning</yaml_path>
+    <services>oai-nr-ue</services>
   </testCase>
 
   <testCase>
@@ -64,11 +80,10 @@
 
   <testCase>
     <class>Custom_Script</class>
-    <always_exec>true</always_exec>
-    <desc>Initiate and validate NRPPA</desc>
+    <desc>Verify UE positioning assistance reception and UL-TDoA measurements</desc>
     <node>localhost</node>
     <script>scripts/run-nrppa-validation.sh</script>
-    <options>./yaml_files/5g_vrtsim_ul_tdoa_positioning/validate_nrppa.py ./yaml_files/5g_vrtsim_ul_tdoa_positioning/InputData.json</options>
+    <options>location ./yaml_files/5g_vrtsim_ul_tdoa_positioning/validate_nrppa.py ./yaml_files/5g_vrtsim_ul_tdoa_positioning/InputData.json</options>
   </testCase>
 
   <testCase>

@@ -1,6 +1,58 @@
 import re
 import sys
 import argparse
+import json
+from pathlib import Path
+
+
+def validate_assistance_information(response_path):
+    response = json.loads(Path(response_path).read_text())
+    if response.get("action") != "start" or response.get("state") != "amf_transfer_initiated":
+        raise ValueError(f"Assistance transfer was not accepted: {response}")
+    transfers = response.get("transfers", [])
+    if len(transfers) != 1 or transfers[0].get("gnb_id") != 0xe00:
+        raise ValueError(f"Expected assistance transfer to gNB 0xe00: {transfers}")
+    transfer = transfers[0]
+    if transfer.get("state") != "amf_transfer_initiated" or not bytes.fromhex(transfer.get("nrppa_hex", "")):
+        raise ValueError(f"Assistance transfer failed or has no NRPPa PDU: {transfer}")
+    sibs = response.get("pos_sibs", [])
+    if len(sibs) != 2 or {sib.get("type") for sib in sibs} != {"posSibType6-1", "posSibType6-2"}:
+        raise ValueError(f"Expected both positioning SIBs: {sibs}")
+    for sib in sibs:
+        if not bytes.fromhex(sib.get("payload_hex", "")) or not bytes.fromhex(sib.get("wrapped_hex", "")):
+            raise ValueError(f"Positioning SIB has no encoded payload or wrapper: {sib}")
+    print("SUCCESS: AMF accepted assistance transfer for gNB 0xe00 with posSibType6-1 and posSibType6-2.")
+
+
+def validate_trp_information(response_path, lmf_path, gnb_path):
+    response = json.loads(Path(response_path).read_text())
+    if response.get("action") != "stop" or response.get("state") != "encoded":
+        raise ValueError(f"Unexpected TRP discovery response: {response}")
+    transfers = response.get("transfers", [])
+    if len(transfers) != 1 or transfers[0].get("gnb_id") != 0xe00:
+        raise ValueError(f"Expected one transfer for gNB 0xe00: {transfers}")
+    transfer = transfers[0]
+    if transfer.get("state") != "encoded" or not bytes.fromhex(transfer.get("nrppa_hex", "")):
+        raise ValueError(f"Expected an encoded dry-run PDU: {transfer}")
+    if response.get("pos_sibs") != []:
+        raise ValueError("Dry-run stop unexpectedly generated positioning SIBs")
+
+    lmf_log = Path(lmf_path).read_text()
+    gnb_log = Path(gnb_path).read_text()
+    if "Received determine_location_post Request" in lmf_log:
+        raise ValueError("Location determination started before TRP validation")
+    for marker in ("TRP information request", "trp information received"):
+        if marker not in lmf_log:
+            raise ValueError(f"Missing LMF discovery event: {marker}")
+    for marker in ("Processing Received TRP Information Request", "Received TRP Information Response info from RRC"):
+        if marker not in gnb_log:
+            raise ValueError(f"Missing gNB discovery event: {marker}")
+    records = re.findall(r"trp information: updating gnbId: (0x[0-9a-fA-F]+) trpId: (\d+) PRS sets: (\d+)", lmf_log)
+    actual = [(int(gnb, 16), int(trp)) for gnb, trp, _ in records]
+    expected = {(0xe00, trp) for trp in range(1, 9)}
+    if len(actual) != len(expected) or set(actual) != expected:
+        raise ValueError(f"Expected TRPs 1..8 exactly once for gNB 0xe00, received {actual}")
+    print("SUCCESS: Retrieved all 8 TRPs for gNB 0xe00 before location determination; control PDU remains unsent.")
 
 def extract_lmf_k1(filepath):
     """
@@ -49,9 +101,29 @@ def extract_gnb_k1(filepath):
 
 def main():
     parser = argparse.ArgumentParser(description="Compare K1 values between LMF and gNB logs.")
-    parser.add_argument("--lmf-log", required=True, help="Path to the OAI LMF log file")
-    parser.add_argument("--gnb-log", required=True, help="Path to the gNB MAC log file")
+    parser.add_argument("--lmf-log", help="Path to the OAI LMF log file")
+    parser.add_argument("--gnb-log", help="Path to the gNB MAC log file")
+    parser.add_argument("--trp-response", help="Validate TRP discovery only, using the dry-run HTTP response")
+    parser.add_argument("--assistance-response", help="Validate the assistance transfer HTTP response only")
     args = parser.parse_args()
+
+    if args.assistance_response:
+        try:
+            validate_assistance_information(args.assistance_response)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"FAIL: Assistance information validation: {error}")
+            sys.exit(1)
+        return
+    if not args.lmf_log or not args.gnb_log:
+        parser.error("--lmf-log and --gnb-log are required for TRP or K1 validation")
+
+    if args.trp_response:
+        try:
+            validate_trp_information(args.trp_response, args.lmf_log, args.gnb_log)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"FAIL: TRP information validation: {error}")
+            sys.exit(1)
+        return
 
     print("--- Extracting K1 Values ---")
     lmf_data = extract_lmf_k1(args.lmf_log)

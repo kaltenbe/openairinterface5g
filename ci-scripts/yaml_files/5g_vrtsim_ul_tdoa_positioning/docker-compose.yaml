@@ -120,7 +120,9 @@ services:
 
     oai-lmf:
         container_name: "oai-lmf"
-        image: oaisoftwarealliance/oai-lmf:v2.2.2
+        image: oai-lmf:local
+        ports:
+            - "127.0.0.1:8080:8080"
         expose:
             - 80/tcp
             - 8080/tcp

@@ -216,6 +216,7 @@ lmf:
   measurement_wait_ms: 5000
   support_features:
     request_trp_info: no
+    request_prs_info: yes
     determine_num_gnb: yes
     use_http2: yes
     use_fqdn_dns: no

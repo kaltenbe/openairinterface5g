@@ -1,0 +1,44 @@
+{
+  "action": "start",
+  "send": true,
+  "target_gnb_ids": [3584],
+  "value_tag": 0,
+  "periodicity_ms": 160,
+  "reference_dl_prs_id": 1,
+  "resource_arps_co_located": true,
+  "reference_position": {
+    "high_accuracy": false,
+    "latitude_sign": 0,
+    "latitude": 0,
+    "longitude": 0,
+    "altitude_direction": 0,
+    "altitude": 0,
+    "uncertainty_semi_major": 5,
+    "uncertainty_semi_minor": 5,
+    "orientation": 0,
+    "uncertainty_altitude": 5,
+    "horizontal_confidence": 90,
+    "vertical_confidence": 90
+  },
+  "trps": [
+    {
+      "gnb_id": 3584,
+      "trp_id": 1,
+      "dl_prs_id": 1,
+      "prs_power_dbm": 0,
+      "timing": {
+        "sfn_offset": 0,
+        "subframe_offset": 0,
+        "expected_rstd": 0,
+        "uncertainty": 0
+      },
+      "relative_location": {
+        "angular_units": 2,
+        "height_units": 2,
+        "delta_latitude": 0,
+        "delta_longitude": 0,
+        "delta_height": 0
+      }
+    }
+  ]
+}
